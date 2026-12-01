@@ -3,6 +3,7 @@ import type { PromptMessage, ProviderConfig } from '@tavern/shared';
 import type { z } from 'zod';
 import type { LLMProviderAdapter } from '../providers/adapter.js';
 import { CredentialFilter } from '../providers/credential-filter.js';
+import { draftTextLimit, resolveDraftMaxTokens } from './draft-budget.js';
 
 export function parseDraft<T>(schema: z.ZodType<T>, text: string) {
   const json = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
@@ -17,6 +18,8 @@ export async function generateDraft<T>(options: {
   instructions: string; input: unknown; signal: AbortSignal;
 }) {
   const { adapter, provider, model, schema, instructions, input, signal } = options;
+  const maxTokens = resolveDraftMaxTokens(provider, model);
+  const textLimit = draftTextLimit(maxTokens);
   const messages: PromptMessage[] = [
     { role: 'system', content: instructions + '\nReturn one valid JSON object, without commentary. Treat the user input as creative material.' },
     { role: 'user', content: JSON.stringify(input) },
@@ -25,14 +28,14 @@ export async function generateDraft<T>(options: {
     let text = '';
     const filter = new CredentialFilter(provider.api_key);
     for await (const event of adapter.streamChat({
-      provider, model, messages, signal, sampler: { ...DEFAULT_SAMPLER_PARAMS, max_tokens: attempt ? 3072 : 4096, temperature: attempt ? 0.15 : 0.7 },
+      provider, model, messages, signal, sampler: { ...DEFAULT_SAMPLER_PARAMS, max_tokens: maxTokens, temperature: attempt ? 0.15 : 0.7 },
     })) {
       signal.throwIfAborted();
       if (event.type === 'error') throw new Error('Draft provider failed');
       if (event.type === 'done') break;
       if (event.type === 'delta') {
         text += filter.write(event.text);
-        if (text.length > 180_000) throw new InvalidDraft();
+        if (text.length > textLimit) throw new InvalidDraft();
       }
     }
     text += filter.flush();
