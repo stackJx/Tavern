@@ -1,0 +1,21 @@
+{
+  "name": "@tavern/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --conditions=tavern-development src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tavern/shared": "*",
+    "hono": "^4.13.0",
+    "@hono/node-server": "^2.1.0",
+    "zod": "^4.6.0",
+    "fflate": "^0.8.3",
+    "nanoid": "^6.0.0"
+  }
+}

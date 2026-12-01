@@ -1,0 +1,8 @@
+{$TAVERN_DOMAIN:tavern.example.com} {
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Host
+
+	# The proxy recreates forwarded headers and flushes SSE after each write.
+	reverse_proxy 127.0.0.1:3001
+}

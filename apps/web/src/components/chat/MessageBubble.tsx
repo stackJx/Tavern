@@ -1,0 +1,148 @@
+import { BookMarked, Brain, ChevronLeft, ChevronRight, Copy, Ellipsis, GitBranch, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2 } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import type { ChatDetail, Message } from '@tavern/shared';
+import { chatsApi } from '../../api/chats';
+import { stripStateBlock } from '@tavern/shared/state-utils';
+import { IllustrationControls } from '../illustrations/IllustrationControls';
+import { copyText, useAction } from '../../lib/actions';
+import { usePlayer } from '../../stores/account.store';
+import { useCatalog } from '../../stores/catalog.store';
+import { useUI } from '../../stores/ui.store';
+import { speechProvider, useSpeech } from '../../stores/speech.store';
+import { useChat } from '../../stores/chat.store';
+import { Avatar } from '../Avatar';
+import { Badge, Button, Collapsible, DropdownMenu, Textarea, Tooltip } from '../ui';
+import type { Confirm } from '../ui';
+const VaultEditor = lazy(() => import('../vault/VaultEditor'));
+const Markdown = lazy(() => import('./Markdown'));
+
+export function MessageBubble({ chat, message, displayContent = message.content, onConfirm, remove }: {
+  chat: ChatDetail; message: Message; displayContent?: string; onConfirm: (confirm: Confirm) => void; remove: () => Promise<void>;
+}) {
+  const player = usePlayer();
+  const { generation, edit, generate, swipe, switchBranch, setDetail } = useChat();
+  const navigate = useUI((state) => state.navigate);
+  const refresh = useCatalog((state) => state.refresh);
+  const { run, busy } = useAction();
+  const [remember, setRemember] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [content, setContent] = useState(message.content);
+  const acting = generation?.id === chat.id;
+  const flowing = acting && generation?.assistantId === message.id;
+  const user = message.role === 'user';
+  const isAssistant = message.role === 'assistant';
+  const latest = chat.messages.at(-1)?.id === message.id;
+  const swipes = message.swipes.length;
+  const branch = message.branch;
+  const model = typeof message.metadata.model === 'string' ? message.metadata.model : '';
+  const reasoning = typeof message.metadata.reasoning === 'string' ? message.metadata.reasoning : '';
+  const greetingIndex = message.metadata.greetingIndex;
+  const greetingCount = chat.character.alternate_greetings.length + 1;
+  const mayChooseGreeting = typeof greetingIndex === 'number' && chat.messages.length === 1 && greetingCount > 1 && swipes <= 1 && !branch;
+  const speaker = chat.chat_mode === 'group' && message.speaker_character_id ? chat.speakers?.[message.speaker_character_id] : chat.character;
+  const recordedName = typeof message.metadata.speaker === 'string' ? message.metadata.speaker : '已离场角色';
+  const name = user ? chat.persona?.name || 'User' : isAssistant ? speaker?.name ?? recordedName : 'System';
+  const avatar = user ? chat.persona?.avatar_path : speaker?.avatar_path;
+  const voiceConfig = speaker?.voice_config;
+  const providers = useCatalog((state) => state.ttsProviders);
+  const provider = isAssistant ? speechProvider(providers, voiceConfig) : undefined;
+  const [mode, setMode] = useState<'all' | 'dialogue_only'>();
+  const speakMode = mode ?? voiceConfig?.speak_mode ?? 'all';
+  const speechKey = chat.id + ':' + message.id + ':' + message.active_swipe_index + ':' + message.updated_at;
+  const playback = useSpeech((state) => state.key === speechKey ? state.status : undefined);
+  useEffect(() => () => useSpeech.getState().stop(speechKey), [speechKey]);
+  const speechLabel = playback === 'ready' ? '播放语音' : playback ? '停止朗读' : '朗读消息';
+
+  function changeGreeting(index: number) {
+    void run(() => edit(chat.id, message.id, { greetingIndex: (index + greetingCount) % greetingCount }));
+  }
+  return <article className={'message ' + (user ? 'message-user' : 'message-assistant')} aria-label={name + '的消息'}>
+    <div className="message-byline"><Avatar name={name} path={avatar} className="message-avatar" />
+      <strong>{name}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+      {swipes > 1 && model && <Badge className="message-model" title={model}>{model}</Badge>}
+      {flowing && <Badge variant="accent">生成中</Badge>}
+      {message.metadata.status === 'aborted' && <Badge>已停止</Badge>}
+      {message.metadata.status === 'error' && <Badge variant="warning">生成中断</Badge>}
+    </div>
+    <div className="message-content">
+      {reasoning && <Collapsible className="reasoning" label="思考过程" icon={<Brain size={17} />}><Suspense fallback={<p className="pre-wrap">{reasoning}</p>}><Markdown>{reasoning}</Markdown></Suspense></Collapsible>}
+      {editing ? <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        void run(async () => { await edit(chat.id, message.id, { content }); setEditing(false); }, '消息已保存');
+      }}><Textarea autoFocus aria-label="编辑消息正文" value={content} onChange={(event) => setContent(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(false); } }} />
+        <div className="toolbar">
+          <Button onClick={() => setEditing(false)}>取消</Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={acting}>保存消息</Button>
+          {user && !latest && <Button variant="secondary" disabled={Boolean(generation) || !content.trim() || !chat.provider || !chat.model}
+            onClick={() => { setEditing(false); void generate(chat.id, { mode: 'send', parentMessageId: message.parent_id, content }); }}>
+            <GitBranch />从这里新开分支发送</Button>}
+        </div></form>
+      : displayContent ? <Suspense fallback={<p className="pre-wrap">{displayContent}</p>}><Markdown>{displayContent}</Markdown></Suspense> : flowing ? <span className="typing-indicator" role="status" aria-label="正在生成"><i /><i /><i /></span>
+        : mayChooseGreeting ? <p className="muted text-sm">这条开场白为空</p> : null}
+    </div>
+    {!player && !editing && isAssistant && <IllustrationControls chat={chat} message={message} thumbnails />}
+    {remember && <Suspense fallback={null}><VaultEditor title="收藏为永久回忆" close={() => setRemember(false)}
+      initial={{ character_id: message.speaker_character_id && chat.speakers?.[message.speaker_character_id]
+          ? message.speaker_character_id : chat.character_id, source_chat_id: chat.id, source_message_id: message.id,
+        title: stripStateBlock(message.content).trim().split('\n')[0].slice(0, 42) || '剧情回忆',
+        content: stripStateBlock(message.content).trim().slice(0, 4000),
+        scope: chat.vault_config.inherit_character_vault ? 'character' : 'chat' }} /></Suspense>}
+    {!editing && <div className="message-actions">
+      <Tooltip label="复制消息"><Button variant="ghost" size="icon" aria-label="复制消息" disabled={!message.content} onClick={() => void run(() => copyText(message.content), '已复制消息')}><Copy /></Button></Tooltip>
+      {provider && <Tooltip label={speechLabel}>
+        <Button variant="ghost" size="icon" aria-label={speechLabel} disabled={!message.content || flowing} onClick={() => {
+          if (playback && playback !== 'ready') { useSpeech.getState().stop(speechKey); return; }
+          void useSpeech.getState().play(speechKey, {
+            text: message.content.slice(0, 8000), chatId: chat.id, messageId: message.id,
+            speak_mode: speakMode, provider, config: voiceConfig,
+          });
+        }}>{playback && playback !== 'ready' ? <Square /> : <Volume2 />}</Button>
+      </Tooltip>}
+      <Tooltip label="编辑消息"><Button variant="ghost" size="icon" disabled={acting} aria-label="编辑消息" onClick={() => { setContent(message.content); setEditing(true); }}><Pencil /></Button></Tooltip>
+      {isAssistant && <Tooltip label={latest ? '再刷一版' : '重生成并分叉'}>
+        <Button variant="ghost" size="icon" aria-label={latest ? '再刷一版' : '重生成并分叉'} disabled={!chat.model || !chat.provider || Boolean(generation)}
+          onClick={() => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id })}><RefreshCw /></Button>
+      </Tooltip>}
+      <Tooltip label="从此处截断"><Button variant="ghost" size="icon" disabled={acting} aria-label="从此处截断" onClick={() => onConfirm({
+        title: '删除这段剧情？', description: '此消息和由它延伸的后代消息都会删除。', action: remove,
+      })}><Scissors /></Button></Tooltip>
+      <DropdownMenu trigger={<Button variant="ghost" size="icon" aria-label="更多消息操作" disabled={acting}><Ellipsis /></Button>} items={[
+        ...(!player ? [{ label: '收藏为永久回忆', icon: <BookMarked size={15} />, select: () => setRemember(true) }] : []),
+        { label: '从此处另存为新会话', icon: <Copy size={15} />, select: () => void run(async () => {
+          const copy = await chatsApi.cloneBranch(chat.id, message.id);
+          setDetail(copy);
+          navigate('chats', copy.id);
+          await refresh('chats');
+        }, '已另存为新会话') },
+        ...(provider ? [{ label: speakMode === 'all' ? '切换为仅读台词' : '切换为朗读全文', icon: <Volume2 size={15} />, select: () => {
+          useSpeech.getState().stop(speechKey);
+          setMode(speakMode === 'all' ? 'dialogue_only' : 'all');
+        } }] : []),
+        ...(swipes > 1 ? [{ label: '删除当前抽卡版本', icon: <Trash2 size={15} />, danger: true, select: () => onConfirm({
+          title: '删除当前抽卡版本？', description: '此楼层会保留其余版本。', label: '删除版本',
+          action: () => swipe(chat.id, message.id, message.active_swipe_index, true),
+        }) }] : []),
+      ]} />
+      {swipes > 1 && <div className="message-pager" aria-label="抽卡版本">
+        <Button variant="ghost" size="icon" aria-label="上一抽卡版本" disabled={busy || acting}
+          onClick={() => void run(() => swipe(chat.id, message.id, (message.active_swipe_index + swipes - 1) % swipes))}><ChevronLeft /></Button>
+        <span className="mono">{message.active_swipe_index + 1} / {swipes}</span>
+        <Button variant="ghost" size="icon" aria-label="下一抽卡版本" disabled={busy || acting}
+          onClick={() => void run(() => swipe(chat.id, message.id, (message.active_swipe_index + 1) % swipes))}><ChevronRight /></Button>
+      </div>}
+      {branch && branch.count > 1 && <div className="message-pager branch-pager" aria-label="剧情分支">
+        <Button variant="ghost" size="icon" aria-label="上一剧情分支" disabled={busy || acting}
+          onClick={() => void run(() => switchBranch(chat.id, branch.siblingIds[(branch.index + branch.count - 1) % branch.count]))}><ChevronLeft /></Button>
+        <span className="mono">分支 {branch.index + 1} / {branch.count}</span>
+        <Button variant="ghost" size="icon" aria-label="下一剧情分支" disabled={busy || acting}
+          onClick={() => void run(() => switchBranch(chat.id, branch.siblingIds[(branch.index + 1) % branch.count]))}><ChevronRight /></Button>
+      </div>}
+      {mayChooseGreeting && <div className="greeting-switch">
+        <Button variant="ghost" size="icon" disabled={acting || busy} aria-label="上一条开场白" onClick={() => changeGreeting(greetingIndex - 1)}><ChevronLeft /></Button>
+        <span className="mono muted">{greetingIndex + 1} / {greetingCount}</span>
+        <Button variant="ghost" size="icon" disabled={acting || busy} aria-label="下一条开场白" onClick={() => changeGreeting(greetingIndex + 1)}><ChevronRight /></Button>
+      </div>}
+    </div>}
+  </article>;
+}

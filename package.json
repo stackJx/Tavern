@@ -1,0 +1,28 @@
+{
+  "name": "tavern",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm --workspace=@tavern/server run dev\" \"npm --workspace=@tavern/web run dev\"",
+    "build": "npm --workspace=@tavern/shared run build && npm --workspace=@tavern/server run build && npm --workspace=@tavern/web run build",
+    "start": "npm --workspace=@tavern/server run start",
+    "typecheck": "npm --workspace=@tavern/shared run typecheck && npm --workspace=@tavern/server run typecheck && npm --workspace=@tavern/web run typecheck",
+    "test": "npm --workspace=@tavern/server run test"
+  },
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24",
+    "npm": ">=11"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.0",
+    "tsx": "^4.23.0",
+    "concurrently": "^10.0.0",
+    "vitest": "^5.1.2",
+    "@types/node": "^24.0.0"
+  }
+}

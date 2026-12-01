@@ -1,0 +1,35 @@
+import { z } from 'zod';
+import { idSchema, nameSchema, timestamps } from './common.js';
+
+export const imageProviderTypeSchema = z.enum(['openai_compatible', 'gemini', 'comfyui']);
+export const imageProviderInputSchema = z.object({
+  name: nameSchema,
+  type: imageProviderTypeSchema,
+  base_url: z.string().trim().min(1),
+  api_key: z.string().trim().default(''),
+  default_model: z.string().trim().default(''),
+  default_style: z.string().trim().default('anime'),
+  extra_headers: z.record(z.string(), z.string()).default({}),
+  is_default: z.boolean().default(false),
+});
+export const imageProviderSchema = imageProviderInputSchema.extend({ id: idSchema, ...timestamps });
+export const publicImageProviderSchema = imageProviderSchema.omit({ api_key: true, extra_headers: true }).extend({
+  has_api_key: z.boolean(),
+  api_key_masked: z.string().nullable(),
+});
+export const generateIllustrationRequestSchema = z.object({
+  swipeIndex: z.int().nonnegative().optional(),
+  prompt: z.string().trim().min(1).max(8000).optional(),
+  style: z.string().trim().min(1).max(100).optional(),
+  providerId: idSchema.optional(),
+  aspectRatio: z.enum(['16:9', '3:4', '1:1']).optional(),
+});
+export const messageIllustrationSchema = z.object({
+  id: idSchema, message_id: idSchema, swipe_index: z.int().nonnegative(), chat_id: idSchema,
+  asset_path: z.string(), prompt_used: z.string(), style: z.string(), provider_name: z.string(), model: z.string(),
+  created_at: z.string(),
+});
+export type ImageProvider = z.infer<typeof imageProviderSchema>;
+export type PublicImageProvider = z.infer<typeof publicImageProviderSchema>;
+export type GenerateIllustrationRequest = z.infer<typeof generateIllustrationRequestSchema>;
+export type MessageIllustration = z.infer<typeof messageIllustrationSchema>;

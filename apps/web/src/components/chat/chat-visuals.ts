@@ -1,0 +1,61 @@
+import { stateEnabled, stripStateBlock } from '@tavern/shared/state-utils';
+import type { Character, ChatDetail, Message } from '@tavern/shared';
+
+export interface PortraitItem { path: string; name: string }
+const image = /\.(?:png|jpe?g|webp|gif)$/i;
+const safe = (path: string) => image.test(path) && !/[\\:\x00-\x1f]/.test(path)
+  && path.split('/').every((part) => part && part !== '..' && part !== '.');
+
+export function portraitOptions(character: Character): PortraitItem[] {
+  const pictures = new Map<string, string>();
+  for (const asset of character.assets) {
+    if (!asset.uri.startsWith('embedded://')) continue;
+    try {
+      const relative = decodeURIComponent(asset.uri.slice('embedded://'.length)).replace(/^\.\//, '');
+      if (safe(relative)) pictures.set(character.id + '/' + relative, asset.name || relative.split('/').at(-1)!);
+    } catch { /* An invalid resource URI cannot point to local media. */ }
+  }
+  if (character.avatar_path && !pictures.has(character.avatar_path)) pictures.set(character.avatar_path, '主头像');
+  return [...pictures].map(([path, name]) => ({ path, name }));
+}
+
+export function chosenPortrait(chat: ChatDetail, stage = false, message?: Message) {
+  const visual = chat.visual_config;
+  if (!stage && visual.portrait_mode === 'off') return;
+  if (visual.auto_expression || stage) {
+    const content = (message ?? chat.messages.findLast(({ role }) => role === 'assistant'))?.content.toLowerCase() ?? '';
+    const options = portraitOptions(chat.character).filter((item) => item.name !== '主头像' && item.name.trim());
+    let last: PortraitItem | undefined;
+    let position = -1;
+    for (const item of options) {
+      const match = content.lastIndexOf('[' + item.name.trim().toLowerCase() + ']');
+      if (match > position) { position = match; last = item; }
+    }
+    if (last) return last.path;
+    const words = new Set(content.split(/[^\p{L}\p{N}_-]+/u));
+    const recognized = options.find(({ name }) => words.has(name.toLowerCase())
+      || (/\p{Script=Han}/u.test(name) && content.includes(name)));
+    if (recognized) return recognized.path;
+  }
+  const selected = visual.portrait_asset_path;
+  return (selected?.startsWith(chat.character.id + '/') ? selected : undefined) ?? chat.character.avatar_path
+    ?? (stage ? portraitOptions(chat.character).find(({ name }) => /portrait|sprite|立绘/i.test(name))?.path : undefined);
+}
+
+
+export function activeSpeaker(chat: ChatDetail, message: Message) {
+  return chat.chat_mode === 'group' && message.speaker_character_id ? chat.speakers?.[message.speaker_character_id] : chat.character;
+}
+
+export function displayPath(chat: ChatDetail) {
+  const config = chat.character.state_config;
+  const hideProtocol = stateEnabled(config, null) && config.hide_state_block;
+  const group = chat.chat_mode === 'group';
+  if (!hideProtocol && !group) return chat.messages;
+  return chat.messages.map((message) => {
+    const id = message.speaker_character_id;
+    const own = group && id ? chat.speakers?.[id]?.state_config : undefined;
+    const hide = own ? stateEnabled(own, null) && own.hide_state_block : hideProtocol || (group && Boolean(id));
+    return message.role === 'assistant' && hide ? { ...message, content: stripStateBlock(message.content) } : message;
+  });
+}

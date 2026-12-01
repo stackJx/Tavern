@@ -1,0 +1,45 @@
+{
+  "name": "@tavern/shared",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "tavern-development": "./src/index.ts",
+      "import": "./dist/index.js"
+    },
+    "./token-counter": {
+      "types": "./src/utils/token-counter.ts",
+      "tavern-development": "./src/utils/token-counter.ts",
+      "import": "./dist/utils/token-counter.js"
+    },
+    "./provider-templates": {
+      "types": "./src/constants/provider-templates.ts",
+      "tavern-development": "./src/constants/provider-templates.ts",
+      "import": "./dist/constants/provider-templates.js"
+    },
+    "./speech-text": {
+      "types": "./src/utils/speech-text.ts",
+      "tavern-development": "./src/utils/speech-text.ts",
+      "import": "./dist/utils/speech-text.js"
+    },
+    "./state-utils": {
+      "types": "./src/utils/state-values.ts",
+      "tavern-development": "./src/utils/state-values.ts",
+      "import": "./dist/utils/state-values.js"
+    },
+    "./regex-runner": {
+      "types": "./src/utils/regex-runner.ts",
+      "tavern-development": "./src/utils/regex-runner.ts",
+      "import": "./dist/utils/regex-runner.js"
+    }
+  },
+  "dependencies": {
+    "zod": "^4.6.0"
+  }
+}

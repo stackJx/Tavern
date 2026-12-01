@@ -1,0 +1,22 @@
+services:
+  tavern:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./data:/app/data
+    environment:
+      TAVERN_MODE: cloud
+      HOST: 0.0.0.0
+      PORT: "3001"
+      DATA_DIR: /app/data
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: auto
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

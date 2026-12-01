@@ -1,0 +1,120 @@
+import { randomInt } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
+import type { GenerateIllustrationRequest, ImageProvider, PublicImageProvider } from '@tavern/shared';
+import { validatePng } from '../card-parser/png-chunks.js';
+import { asList, asRecord, endpoint, fetchUpstream, providerHeaders } from '../providers/adapter.js';
+import type { Fetch } from '../providers/adapter.js';
+import { boundedResponse, downloadImage, maxImageBytes } from './download.js';
+
+export const imageStyles: Readonly<Record<string, string>> = {
+  anime: 'anime visual novel illustration, detailed expressive faces', cinematic: 'cinematic composition, film lighting',
+  watercolor: 'hand-painted watercolor, soft granular washes', noir: 'noir atmosphere, low-key lighting and neon highlights',
+};
+const sizes = { '16:9': [1024, 576], '3:4': [768, 1024], '1:1': [1024, 1024] } as const;
+
+export function publicImageProvider(provider: ImageProvider): PublicImageProvider {
+  const { api_key, extra_headers: _headers, ...rest } = provider;
+  const safe = (text: string) => api_key ? text.replaceAll(api_key, '[redacted]') : text;
+  return { ...rest, name: safe(rest.name), base_url: safe(rest.base_url), default_model: safe(rest.default_model),
+    default_style: safe(rest.default_style), has_api_key: Boolean(api_key), api_key_masked: api_key ? '••••••••' : null };
+}
+
+export function detectImage(bytes: Buffer): 'png' | 'jpg' | 'webp' {
+  if (bytes.length > maxImageBytes || bytes.length < 12) throw new Error('Image response exceeds limits');
+  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    validatePng(bytes);
+    return 'png';
+  }
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'jpg';
+  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  throw new Error('Provider did not return a supported image');
+}
+
+const decodeImage = (data: string) => {
+  if (data.length > Math.ceil(maxImageBytes / 3) * 4) throw new Error('Image response exceeds limits');
+  return Buffer.from(data, 'base64');
+};
+
+function comfyEndpoint(base: string, path: string) {
+  const url = new URL(base);
+  url.pathname = url.pathname.replace(/\/(?:prompt|view)\/?$/, '').replace(/\/+$/, '') + '/' + path;
+  return url;
+}
+
+async function jsonUpstream(fetcher: Fetch, url: URL, headers: Headers, signal: AbortSignal, body?: object, limit = 22 * 1024 * 1024) {
+  const response = await fetchUpstream(fetcher, url, headers, signal, body);
+  return asRecord(JSON.parse((await boundedResponse(response, limit)).toString('utf8')));
+}
+
+async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string, width: number, height: number, headers: Headers, signal: AbortSignal) {
+  const workflow = {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: provider.default_model } },
+    '2': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['1', 1] } },
+    '3': { class_type: 'CLIPTextEncode', inputs: { text: 'text, watermarks, low resolution', clip: ['1', 1] } },
+    '4': { class_type: 'EmptyLatentImage', inputs: { width, height, batch_size: 1 } },
+    '5': { class_type: 'KSampler', inputs: {
+      model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0],
+      seed: randomInt(2 ** 32), steps: 25, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1,
+    } },
+    '6': { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+    '7': { class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'Tavern' } },
+  };
+  const queued = await jsonUpstream(fetcher, comfyEndpoint(provider.base_url, 'prompt'), headers, signal, { prompt: workflow }, 128_000);
+  if (typeof queued.prompt_id !== 'string' || !/^[\w-]{1,160}$/.test(queued.prompt_id)) throw new Error('ComfyUI did not accept the job');
+  while (!signal.aborted) {
+    const row = asRecord((await jsonUpstream(fetcher, comfyEndpoint(provider.base_url, 'history/' + queued.prompt_id), headers, signal, undefined, 512_000))[queued.prompt_id]);
+    if (asRecord(row.status).status_str === 'error') throw new Error('ComfyUI generation failed');
+    const outputs = Object.values(asRecord(row.outputs)).flatMap((value) => asList(asRecord(value).images));
+    const asset = asRecord(outputs[0]);
+    if (typeof asset.filename === 'string' && /^[^/\\\x00-\x1f]{1,250}$/.test(asset.filename)) {
+      const url = comfyEndpoint(provider.base_url, 'view');
+      url.searchParams.set('filename', asset.filename);
+      url.searchParams.set('type', 'output');
+      if (typeof asset.subfolder === 'string' && asset.subfolder.split('/').every((part) =>
+        /^[\w-]*$/.test(part))) url.searchParams.set('subfolder', asset.subfolder);
+      return boundedResponse(await fetchUpstream(fetcher, url, headers, signal), maxImageBytes);
+    }
+    if (asRecord(row.status).completed === true) break;
+    await setTimeout(600, undefined, { signal });
+  }
+  throw new Error('ComfyUI did not return an image');
+}
+
+export async function generateImage(fetcher: Fetch, provider: ImageProvider, text: string,
+  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal) {
+  const gemini = provider.type === 'gemini';
+  const model = provider.default_model.replace(/^models\//, '');
+  const headers = providerHeaders(provider, provider.api_key ? gemini
+    ? { 'x-goog-api-key': provider.api_key } : { Authorization: 'Bearer ' + provider.api_key } : {});
+  if (gemini) headers.delete('Authorization');
+  headers.set('Content-Type', 'application/json');
+  const [width, height] = sizes[aspectRatio];
+  let bytes: Buffer;
+  if (provider.type === 'comfyui') {
+    bytes = await runComfy(fetcher, provider, text, width, height, headers, signal);
+  } else if (gemini) {
+    const imagen = /^imagen[-_]/i.test(model);
+    const action = imagen ? 'predict' : 'generateContent';
+    const result = await jsonUpstream(fetcher, endpoint(provider.base_url, 'v1beta',
+      'models/' + encodeURIComponent(model) + ':' + action), headers, signal, imagen
+      ? { instances: [{ prompt: text }], parameters: { sampleCount: 1, aspectRatio } }
+      : { contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } } });
+    const candidates = asList(result.candidates).flatMap((candidate) => asList(asRecord(asRecord(candidate).content).parts));
+    const data = imagen ? asRecord(asList(result.predictions)[0]).bytesBase64Encoded
+      : candidates.map((part) => asRecord(asRecord(part).inlineData ?? asRecord(part).inline_data).data).find((value) => typeof value === 'string');
+    if (typeof data !== 'string') throw new Error('Gemini did not return an image');
+    bytes = decodeImage(data);
+  } else {
+    const hosted = new URL(provider.base_url).hostname === 'api.openai.com' || /^(gpt-image|dall-e)/i.test(model);
+    const size = hosted ? aspectRatio === '1:1' ? '1024x1024'
+      : aspectRatio === '16:9' ? '1536x1024' : '1024x1536' : width + 'x' + height;
+    const result = await jsonUpstream(fetcher, endpoint(provider.base_url, 'v1', 'images/generations', ['images/generations']), headers, signal,
+      { model, prompt: text, size, n: 1 });
+    const image = asRecord(asList(result.data)[0]);
+    if (typeof image.b64_json === 'string') bytes = decodeImage(image.b64_json);
+    else if (typeof image.url === 'string') bytes = await downloadImage(fetcher, image.url, provider.base_url, signal);
+    else throw new Error('Provider did not return an image');
+  }
+  if (provider.api_key.length >= 8 && bytes.includes(Buffer.from(provider.api_key))) throw new Error('Image response rejected');
+  return { bytes, ext: detectImage(bytes) };
+}

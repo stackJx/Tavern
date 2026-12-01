@@ -1,0 +1,86 @@
+import { BookOpen, BookOpenText, Cable, CircleUserRound, GalleryVerticalEnd, LogOut, Headphones, Image, Lamp, MessageCircle, MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Regex, Settings2, Shield } from 'lucide-react';
+import { accountApi } from '../../api/account';
+import { useAction } from '../../lib/actions';
+import { useAccount, usePlayer } from '../../stores/account.store';
+import { useCatalog } from '../../stores/catalog.store';
+import { useUI } from '../../stores/ui.store';
+import type { View } from '../../stores/ui.store';
+import { Badge, Button, Skeleton, Tooltip } from '../ui';
+
+export const navigation = [
+  { view: 'chats', label: '对话', icon: MessagesSquare },
+  { view: 'characters', label: '角色库', icon: GalleryVerticalEnd },
+  { view: 'providers', label: '模型接入', icon: Cable },
+  { view: 'lorebooks', label: '世界书', icon: BookOpenText },
+  { view: 'presets', label: '提示词预设', icon: Settings2 },
+  { view: 'regex', label: '正则规则', icon: Regex },
+  { view: 'personas', label: '用户人设', icon: CircleUserRound },
+  { view: 'tts', label: '语音朗读（TTS）', icon: Headphones },
+  { view: 'media', label: '生图与回忆检索', icon: Image },
+] as const satisfies ReadonlyArray<{ view: View; label: string; icon: typeof BookOpen }>;
+
+export function Sidebar({ compact, mobile = false }: { compact?: boolean; mobile?: boolean }) {
+  const { view, recordId, navigate, toggleCollapse, setNewChat, setLeft, setSystemSettings } = useUI();
+  const player = usePlayer();
+  const account = useAccount((state) => state.account);
+  const action = useAction();
+  const primary = player ? [
+    navigation[0], { ...navigation[1], label: '角色大厅' },
+    { view: 'personas' as const, label: '我的个人人设', icon: CircleUserRound },
+  ] : navigation.slice(0, 2);
+  const settings = navigation.slice(2);
+  const chats = useCatalog((state) => state.chats);
+
+  return <div className="sidebar-content">
+    {!mobile && <div className="sidebar-brand">
+      <span className="brand-mark"><Lamp size={19} aria-hidden="true" /></span>
+      <span className="brand-wordmark">AI 酒馆</span>
+      <Tooltip label={compact ? '展开侧栏' : '折叠侧栏'}>
+        <Button className="sidebar-collapse" size="icon" variant="ghost" aria-label={compact ? '展开侧栏' : '折叠侧栏'} onClick={toggleCollapse}>
+          {compact ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </Button>
+      </Tooltip>
+    </div>}
+    <Button variant="primary" className="sidebar-primary" aria-label="新建对话" onClick={() => { setLeft(false); setNewChat(true); }}>
+      <Plus aria-hidden="true" /><span>新建对话</span>
+    </Button>
+    <nav className="sidebar-group" aria-label="工作区">
+      {primary.map(({ view: key, label, icon: Icon }) => <Tooltip key={key} label={label}>
+        <Button className="nav-item" variant="ghost" aria-label={label} aria-current={view === key ? 'page' : undefined}
+          onClick={() => navigate(key, key === 'chats' ? (view === 'chats' && recordId ? recordId : chats?.[0]?.id) : undefined)}>
+          <Icon aria-hidden="true" /><span>{label}</span>
+        </Button>
+      </Tooltip>)}
+    </nav>
+    <div className="recent-area">
+      <div className="sidebar-label">近期会话</div>
+      <div className="recent-list">
+        {!chats ? <Skeleton /> : chats.length ? chats.map((chat) => <Button key={chat.id} variant="ghost" className="recent-item"
+          aria-current={view === 'chats' && recordId === chat.id ? 'page' : undefined} title={chat.title}
+          onClick={() => navigate('chats', chat.id)}>
+          <MessageCircle aria-hidden="true" /><span>{chat.title}</span>
+        </Button>) : <p className="px-2 py-2 muted text-sm">暂无会话</p>}
+      </div>
+    </div>
+    {!player && <nav className="sidebar-settings sidebar-group" aria-label="工作台设置">
+      <div className="sidebar-label">工作台设置</div>
+      {settings.map(({ view: key, label, icon: Icon }) => <Tooltip key={key} label={label}>
+        <Button className="nav-item" variant="ghost" aria-label={label} aria-current={view === key ? 'page' : undefined} onClick={() => navigate(key)}>
+          <Icon aria-hidden="true" /><span>{label}</span>
+        </Button>
+      </Tooltip>)}
+      <Tooltip label="安全与备份"><Button className="nav-item" variant="ghost" aria-label="安全与备份"
+        onClick={() => setSystemSettings(true)}><Shield aria-hidden="true" /><span>安全与备份</span></Button></Tooltip>
+      {account?.user?.role === 'admin' && <Tooltip label="运营管理"><Button className="nav-item" variant="ghost" aria-label="运营管理"
+        aria-current={view === 'admin' ? 'page' : undefined} onClick={() => navigate('admin')}><Shield /><span>运营管理</span></Button></Tooltip>}
+    </nav>}
+    {account?.user && <section className="account-footer stack" aria-label="当前账号">
+      <strong className="account-label" title={account.user.display_name}>{account.user.display_name}</strong>
+      {player && account.quota && <Badge className="account-quota" variant="accent" aria-label="今日剩余额度">
+        今日剩 {Math.max(0, account.quota.daily_message_limit - account.quota.messages_used)} 条 · {Math.max(0, account.quota.daily_token_limit - account.quota.tokens_used).toLocaleString()} tok
+      </Badge>}
+      <Tooltip label="退出登录"><Button className="nav-item" variant="ghost" aria-label="退出登录" loading={action.busy}
+        onClick={() => void action.run(async () => { await accountApi.logout(); window.location.replace('/'); })}><LogOut /><span>退出登录</span></Button></Tooltip>
+    </section>}
+  </div>;
+}
