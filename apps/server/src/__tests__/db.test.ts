@@ -23,7 +23,7 @@ afterEach(() => db.close());
 test('creates the application tables and the FTS index, sets PRAGMAs and re-applies migration safely', () => {
   migrate(db);
   expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(26);
-  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(9);
+  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(10);
   expect(one(db, 'PRAGMA foreign_keys')?.foreign_keys).toBe(1);
   expect(one(db, 'PRAGMA busy_timeout')?.timeout).toBe(5000);
   expect(one(db, 'SELECT ? AS value', undefined)?.value).toBeNull();
@@ -213,8 +213,8 @@ test('cloud bootstrap adopts v7-era data once and keeps credentials outside publ
 test('v9 upgrades a v8 database and stores ordered creator snapshots with a cascading delete', () => {
   seed(db);
   const character = repos.characters.list()[0];
-  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions');
-  run(db, 'DELETE FROM schema_migrations WHERE version = 9');
+  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions; ALTER TABLE lorebooks DROP COLUMN cover_path; ALTER TABLE lorebooks DROP COLUMN assets_json; ALTER TABLE lorebook_entries DROP COLUMN image_path');
+  run(db, 'DELETE FROM schema_migrations WHERE version >= 9');
   migrate(db);
   migrate(db);
   expect(repos.characters.get(character.id)).toEqual(character);

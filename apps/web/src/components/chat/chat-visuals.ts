@@ -38,8 +38,8 @@ export function chosenPortrait(chat: ChatDetail, stage = false, message?: Messag
     if (recognized) return recognized.path;
   }
   const selected = visual.portrait_asset_path;
-  return (selected?.startsWith(chat.character.id + '/') ? selected : undefined) ?? chat.character.avatar_path
-    ?? (stage ? portraitOptions(chat.character).find(({ name }) => /portrait|sprite|立绘/i.test(name))?.path : undefined);
+  const primary = stage ? portraitOptions(chat.character).findLast(({ name }) => /portrait|sprite|立绘/i.test(name))?.path : undefined;
+  return (selected?.startsWith(chat.character.id + '/') ? selected : undefined) ?? primary ?? chat.character.avatar_path;
 }
 
 

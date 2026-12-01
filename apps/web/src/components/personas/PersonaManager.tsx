@@ -75,7 +75,7 @@ export default function PersonaManager({ id }: { id: string }) {
           await personasApi.update(persona.id, { is_default: true });
           await refresh('personas');
         }, '已设为默认人设')}><Star />设为默认</Button>}
-        <Button variant="ghost" size="icon" aria-label={'删除 ' + persona.name} onClick={() => setConfirm({
+        <Button variant="ghost" size="icon" aria-label={'删除人设 ' + persona.name} onClick={() => setConfirm({
           title: '删除人设？', description: `「${persona.name}」及其头像将被永久删除。`, action: async () => {
             await personasApi.remove(persona.id);
             await refresh('personas');

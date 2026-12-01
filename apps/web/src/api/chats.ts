@@ -1,4 +1,4 @@
-import type { Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PromptPreview, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
+import type { BatchDeleteResult, Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PromptPreview, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
 import { chatDisplay } from './player-display';
 import { apiPath, consumeStream, json, segment } from './client';
 
@@ -22,6 +22,7 @@ export const chatsApi = {
   updateParticipant: (id: string, characterId: string, fields: Partial<Pick<ChatParticipant, 'sort_order' | 'talkativeness' | 'muted'>>) =>
     json<ChatDetail>(path(id) + '/participants/' + segment(characterId), 'PATCH', fields),
   removeParticipant: (id: string, characterId: string) => json<ChatDetail>(path(id) + '/participants/' + segment(characterId), 'DELETE'),
+  batchDelete: (ids: string[]) => json<BatchDeleteResult>('/chats/batch-delete', 'POST', { ids }),
   remove: (id: string) => json(path(id), 'DELETE'),
   edit: (id: string, messageId: string, input: { content: string } | { greetingIndex: number }) =>
     json<Message>(messages(id) + '/' + segment(messageId), 'PATCH', input),

@@ -85,7 +85,7 @@ export const aiCreatorTurnStreamRequestSchema = aiCreatorUpdateSessionSchema.pic
   locked_fields: true, current_draft: true, provider_id: true, model_override: true,
 }).extend({ content: z.string().trim().min(1).max(4000) });
 const sessionBase = creatorSettings.extend({
-  id: idSchema, owner_user_id: idSchema.nullable(),
+  id: idSchema, owner_user_id: idSchema.nullable(), draft_art_path: z.string().nullable().default(null),
   target_character_id: idSchema.nullable(), target_lorebook_id: idSchema.nullable(),
   locked_fields: z.array(creatorLockableFieldSchema),
   status: z.enum(['draft', 'saved']), created_at: z.string(), updated_at: z.string(),

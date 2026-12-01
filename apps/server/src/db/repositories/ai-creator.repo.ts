@@ -12,6 +12,9 @@ export function aiCreatorRepository(db: Database) {
 
   return {
     ...sessions,
+    insert(fields: Omit<Parameters<typeof sessions.insert>[0], 'draft_art_path'>) {
+      return sessions.insert({ draft_art_path: null, ...fields });
+    },
     list(kind?: CreatorKind) {
       const order = 'ORDER BY updated_at DESC, id DESC';
       return kind ? sessions.list('WHERE kind = ? ' + order, kind) : sessions.list(order);

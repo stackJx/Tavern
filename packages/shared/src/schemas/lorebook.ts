@@ -14,7 +14,16 @@ export const lorebookInputSchema = z.object({
   is_global: z.boolean().default(false),
   extensions: extensionsSchema.default({}),
 });
-export const lorebookSchema = lorebookInputSchema.extend({ id: idSchema, ...timestamps });
+export const lorebookAssetSchema = z.object({
+  id: idSchema, title: z.string().trim().min(1).max(120).default('世界场景'),
+  prompt: z.string().max(4000).default(''), style: z.string().max(60).default('anime'),
+  aspect_ratio: z.enum(['1:1', '3:4', '16:9']).default('16:9'),
+  asset_path: z.string().min(1), created_at: z.string(),
+});
+export const lorebookSchema = lorebookInputSchema.extend({
+  id: idSchema, ...timestamps, cover_path: z.string().nullable().default(null),
+  assets: z.array(lorebookAssetSchema).default([]),
+});
 export const loreEntryInputSchema = z.object({
   uid: z.int().nonnegative().default(0),
   name: z.string().default(''),
@@ -40,8 +49,10 @@ export const loreEntryInputSchema = z.object({
 export const loreEntrySchema = loreEntryInputSchema.extend({
   id: idSchema,
   lorebook_id: idSchema,
+  image_path: z.string().nullable().default(null),
   ...timestamps,
 });
+export type LorebookAsset = z.infer<typeof lorebookAssetSchema>;
 export type Lorebook = z.infer<typeof lorebookSchema>;
 export type LoreEntry = z.infer<typeof loreEntrySchema>;
 export type LorePosition = z.infer<typeof lorePositionSchema>;

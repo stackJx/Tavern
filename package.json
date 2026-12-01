@@ -11,7 +11,7 @@
     "build": "npm --workspace=@tavern/shared run build && npm --workspace=@tavern/server run build && npm --workspace=@tavern/web run build",
     "start": "npm --workspace=@tavern/server run start",
     "typecheck": "npm --workspace=@tavern/shared run typecheck && npm --workspace=@tavern/server run typecheck && npm --workspace=@tavern/web run typecheck",
-    "test": "npm --workspace=@tavern/server run test"
+    "test": "npm --workspace=@tavern/server --workspace=@tavern/web run test"
   },
   "version": "0.1.0",
   "engines": {

@@ -1,6 +1,6 @@
 import type {
   AiCreatorSession, AiCreatorSessionDetail, AiCreatorSseEvents, Character, CreatorKind, LorebookWithEntries,
-  AiCreatorCreateSessionInput, AiCreatorTurnStreamInput, AiCreatorUpdateSessionInput,
+  CreatorDraftArtGenerateInput, CreatorDraftArtPromptInput, AiCreatorCreateSessionInput, AiCreatorTurnStreamInput, AiCreatorUpdateSessionInput,
 } from '@tavern/shared';
 import { consumeEvents, json, segment } from './client';
 import type { EventFrame } from './client';
@@ -15,6 +15,11 @@ export const aiCreatorApi = {
   remove: (id: string) => json<{ ok: true }>(path(id), 'DELETE'),
   revert: (id: string, turnId: string) => json<AiCreatorSession>(path(id) + '/revert', 'POST', { turnId }),
   apply: (id: string) => json<{ session: AiCreatorSession; character?: Character; lorebook?: LorebookWithEntries }>(path(id) + '/apply', 'POST'),
+  artPrompt: (id: string, input: CreatorDraftArtPromptInput, signal?: AbortSignal) =>
+    json<{ prompt: string; fallback: boolean }>(path(id) + '/art/prompt', 'POST', input, signal),
+  generateArt: (id: string, input: CreatorDraftArtGenerateInput, signal?: AbortSignal) =>
+    json<{ session: AiCreatorSession; asset_path: string; prompt: string; fallback: boolean }>(path(id) + '/art/generate', 'POST', input, signal),
+  deleteArt: (id: string) => json<AiCreatorSession>(path(id) + '/art', 'DELETE'),
   abort: (id: string) => json<{ ok: true }>(path(id) + '/abort', 'POST'),
   stream: (id: string, input: AiCreatorTurnStreamInput, signal: AbortSignal,
     receive: (frame: EventFrame<AiCreatorSseEvents>) => void) =>

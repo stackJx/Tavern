@@ -5,7 +5,7 @@ import { records } from './record.js';
 
 export function lorebookRepository(db: Database) {
   const storage = records(db, 'lorebooks', lorebookSchema, {
-    json: { extensions: {} },
+    json: { extensions: {}, assets: [] },
     booleans: ['recursive_scanning', 'is_global', 'is_protected'],
   });
   const entries = records(db, 'lorebook_entries', loreEntrySchema, {
@@ -14,7 +14,15 @@ export function lorebookRepository(db: Database) {
   });
   return {
     ...storage,
-    entries,
+    insert(fields: Omit<Parameters<typeof storage.insert>[0], 'cover_path' | 'assets'>, id?: string) {
+      return storage.insert({ cover_path: null, assets: [], ...fields }, id);
+    },
+    entries: {
+      ...entries,
+      insert(fields: Omit<Parameters<typeof entries.insert>[0], 'image_path'>, id?: string) {
+        return entries.insert({ image_path: null, ...fields }, id);
+      },
+    },
     list() {
       return storage.list('ORDER BY updated_at DESC, id');
     },

@@ -1,5 +1,5 @@
 import { Download, LockKeyhole, LogOut, Upload } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { AuthStatus } from '@tavern/shared';
 import { announceAuth, systemApi } from '../../api/system';
 import { downloadFile, reportError, useAction } from '../../lib/actions';
@@ -10,7 +10,9 @@ import { FileButton } from '../FileButton';
 import { Badge, Button, ConfirmDialog, Dialog, Input, Skeleton, buttonClass } from '../ui';
 import type { Confirm } from '../ui';
 
-export default function SystemSettingsModal() {
+const MediaSettings = lazy(() => import('../illustrations/MediaSettings'));
+
+export default function SystemSettingsModal({ onMediaClose }: { onMediaClose?: () => void } = {}) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
   const { systemSettings, setSystemSettings } = useUI();
   const [status, setStatus] = useState<AuthStatus>();
@@ -20,12 +22,17 @@ export default function SystemSettingsModal() {
   const action = useAction();
 
   useEffect(() => {
-    if (!systemSettings || cloud) return;
+    if (!systemSettings || cloud || onMediaClose) return;
     const controller = new AbortController();
     void systemApi.status(controller.signal).then((next) => { if (!controller.signal.aborted) setStatus(next); })
       .catch((error) => { if (!controller.signal.aborted) reportError(error); });
     return () => controller.abort();
-  }, [systemSettings, cloud]);
+  }, [systemSettings, cloud, onMediaClose]);
+
+  if (onMediaClose) return <Dialog open title="媒体与生图" description="系统设置"
+    onOpenChange={(open) => { if (!open) onMediaClose(); }} className="system-dialog">
+    <Suspense fallback={<Skeleton lines={3} />}><MediaSettings embedded /></Suspense>
+  </Dialog>;
 
   const close = () => { setFirst(''); setCurrent(''); setSystemSettings(false); };
   return <>

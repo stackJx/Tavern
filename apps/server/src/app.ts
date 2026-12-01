@@ -30,8 +30,9 @@ import { authRoutes } from './routes/auth.js';
 import { backupRoutes } from './routes/backup.js';
 import { imageProviderRoutes } from './routes/illustrations.js';
 import { assetRoutes } from './routes/assets.js';
+import { characterManagement } from './routes/character-management.js';
 import { characterRoutes } from './routes/characters.js';
-import { chatRoutes, requireIdle } from './routes/chats.js';
+import { chatRoutes } from './routes/chats.js';
 import type { ActiveGenerations } from './routes/chats.js';
 import { providerRoutes } from './routes/providers.js';
 import { personaRoutes } from './routes/personas.js';
@@ -77,14 +78,15 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
         if (!user) throw new ApiError(401, 'AUTH_REQUIRED', 'Sign in to continue');
         if (user.status === 'disabled') throw new ApiError(403, 'ACCOUNT_DISABLED', 'This account is disabled');
         const ip = requestIp(c, config.trustProxy);
-        const chatMatch = /^\/api\/(?:chats|assets\/illustrations)\/([^/]+)/.exec(path);
+        const chatMatch = ['/api/chats/import', '/api/chats/batch-delete'].includes(path) ? null
+          : /^\/api\/(?:chats|assets\/illustrations)\/([^/]+)/.exec(path);
         const personaMatch = /^\/api\/(?:personas|assets\/personas)\/([^/]+)/.exec(path);
         return await cloudScope.run({ user, ip }, async () => {
           const scopeId = (match: RegExpExecArray) => {
             try { return decodeURIComponent(match[1]); } catch { return ''; }
           };
-          const requested = chatMatch && path !== '/api/chats/import' ? repos.chats.get(scopeId(chatMatch)) : undefined;
-          if ((chatMatch && path !== '/api/chats/import' && (!requested || (user.role === 'player' && !repos.characters.get(requested.character_id)?.is_published)))
+          const requested = chatMatch ? repos.chats.get(scopeId(chatMatch)) : undefined;
+          if ((chatMatch && (!requested || (user.role === 'player' && !repos.characters.get(requested.character_id)?.is_published)))
             || (personaMatch && !repos.personas.get(scopeId(personaMatch)))) {
             audit(cloud, 'unauthorized_access', ip, user.id, undefined, { resource: chatMatch ? 'chat' : 'persona' });
             throw new ApiError(404, 'NOT_FOUND', 'Resource not found');
@@ -109,7 +111,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       if (lock?.enabled) c.res.headers.set('Cache-Control', 'no-store');
     } finally { apiRequests--; }
   });
-  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams));
+  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot));
   app.route('/api/ai-assist', aiAssistRoutes(repos, adapters));
   app.route('/api/vault', vaultRoutes(repos, vault));
   app.route('/api/settings/embedding', embeddingRoutes(vault));
@@ -140,19 +142,8 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     finally { clearTimeout(timer); }
   }));
   app.route('/api/health', healthRoutes(() => { one(db, 'SELECT 1'); }));
-  app.route('/api/characters', characterRoutes(db, repos, assetRoot, (id) => {
-    if (repos.chats.participants.roomsFor(id).length) {
-      throw new ApiError(409, 'CHARACTER_IN_GROUP', 'Remove this character from group conversations before deleting it');
-    }
-    const user = cloudScope.getStore()?.user;
-    if (user && one(db, 'SELECT 1 FROM chats WHERE character_id = ? AND owner_user_id IS NOT ? LIMIT 1', id, user.id)) {
-      throw new ApiError(409, 'CHARACTER_IN_USE', 'Unpublish characters that are in use by another account');
-    }
-    const affected = repos.chats.list(id);
-    for (const chat of affected) requireIdle(active, chat.id);
-    for (const chat of affected) summaries.get(chat.id)?.abort();
-  }));
-  app.route('/api/lorebooks', lorebookRoutes(db, repos));
+  app.route('/api/characters', characterRoutes(db, repos, assetRoot, characterManagement(db, repos, assetRoot, active, summaries), adapters, fetcher ?? fetch));
+  app.route('/api/lorebooks', lorebookRoutes(db, repos, assetRoot, adapters, fetcher ?? fetch));
   app.route('/api/presets', presetRoutes(db, repos));
   app.route('/api/personas', personaRoutes(db, repos, assetRoot));
   app.route('/api/providers', providerRoutes(db, repos, adapters));

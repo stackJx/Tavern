@@ -1,0 +1,172 @@
+import type {
+  AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, LorebookWithEntries, WorldArtTarget,
+} from '@tavern/shared';
+import { characterExpressionPresets } from '@tavern/shared';
+import { ImagePlus, Sparkles, Square } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { aiCreatorApi } from '../../api/ai-creator';
+import { charactersApi } from '../../api/characters';
+import type { CharacterDetail } from '../../api/characters';
+import { assetUrl } from '../../api/client';
+import { lorebooksApi } from '../../api/lorebooks';
+import { reportError } from '../../lib/actions';
+import { useCatalog } from '../../stores/catalog.store';
+import { Field } from '../Field';
+import { Badge, Button, Dialog, EmptyState, Input, Select, Skeleton, Switch, Textarea } from '../ui';
+
+const SystemSettingsModal = lazy(() => import('../settings/SystemSettingsModal'));
+
+type ArtContext =
+  | { mode: 'character'; id: string; target?: CharacterArtTarget; onGenerated?: (character: CharacterDetail) => void | Promise<void> }
+  | { mode: 'world'; id: string; target?: WorldArtTarget; entries?: { id: string; name: string }[]; entryId?: string;
+    onGenerated?: (book: LorebookWithEntries) => void | Promise<void> }
+  | { mode: 'creator'; session: AiCreatorSession; onGenerated: (session: AiCreatorSession) => void | Promise<void> };
+
+const drawingStyles: { value: ArtStyle; label: string }[] = [
+  { value: 'anime', label: '二次元立绘' }, { value: 'cinematic', label: '电影质感' },
+  { value: 'watercolor', label: '水彩手绘' }, { value: 'noir', label: '暗调霓虹' },
+];
+const ratios = ['1:1', '3:4', '16:9'] as const;
+const saveBehavior: Record<CharacterArtTarget | WorldArtTarget, string> = {
+  avatar: '覆盖当前头像', cover: '覆盖当前封面', entry: '覆盖当前词条插画',
+  scene: '新增一张场景图', portrait: '新增一张立绘', expression: '新增一张表情差分',
+};
+const framing = (target: CharacterArtTarget | WorldArtTarget) =>
+  target === 'avatar' ? '1:1' : target === 'portrait' || target === 'expression' ? '3:4' : '16:9';
+
+export default function ArtGeneratorModal({ close, ...context }: ArtContext & { close: () => void }) {
+  const providers = useCatalog((state) => state.imageProviders);
+  const refresh = useCatalog((state) => state.refresh);
+  const [target, setTarget] = useState<CharacterArtTarget | WorldArtTarget>(
+    context.mode === 'character' ? context.target ?? 'avatar' : context.mode === 'world' ? context.target ?? 'cover'
+      : context.session.kind === 'character' ? 'avatar' : 'cover');
+  const [ratio, setRatio] = useState<ArtAspectRatio>(() => framing(target));
+  const [style, setStyle] = useState<ArtStyle>('anime');
+  const [provider, setProvider] = useState('');
+  const [entry, setEntry] = useState(context.mode === 'world' ? context.entryId ?? '' : '');
+  const [expression, setExpression] = useState('');
+  const [title, setTitle] = useState('');
+  const [notes, setNotes] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [fallback, setFallback] = useState(false);
+  const [preview, setPreview] = useState('');
+  const [status, setStatus] = useState<'prompt' | 'image'>();
+  const [settings, setSettings] = useState(false);
+  const active = useRef<AbortController>(undefined);
+  useEffect(() => { void refresh('imageProviders'); }, [refresh]);
+  useEffect(() => () => active.current?.abort(), []);
+  const valid = (target !== 'expression' || expression.trim()) && (target !== 'entry' || entry);
+  const targets = context.mode === 'character' ? [
+    { value: 'avatar', label: '头像' }, { value: 'portrait', label: '主立绘' }, { value: 'expression', label: '表情差分' },
+  ] as const : [
+    { value: 'cover', label: '世界封面' }, { value: 'scene', label: '场景原画' },
+    ...((context.mode === 'world' && (context.entryId || context.entries?.length)) ? [{ value: 'entry', label: '词条插画' } as const] : []),
+  ] as const;
+  const selectedRatios = context.mode === 'creator' ? context.session.kind === 'character' ? ratios.slice(0, 2) : ratios.slice(2) : ratios;
+  const changedTarget = (value: typeof target) => {
+    setTarget(value); setRatio(framing(value)); setPrompt(''); setPreview(''); setFallback(false); setAsAvatar(false);
+  };
+  const [asAvatar, setAsAvatar] = useState(false);
+
+  async function request(kind: 'prompt' | 'image') {
+    if (active.current || !valid) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus(kind);
+    const signal = controller.signal;
+    const world = { target: target as WorldArtTarget, entry_id: target === 'entry' ? entry : undefined, title: title.trim() || undefined };
+    const character = { target: target as CharacterArtTarget, expression_name: target === 'expression' ? expression.trim() : undefined };
+    try {
+      const brief = { style, extra_notes: notes };
+      const describe = () => context.mode === 'character' ? charactersApi.artPrompt(context.id, { ...character, ...brief }, signal)
+        : context.mode === 'world' ? lorebooksApi.artPrompt(context.id, { ...world, ...brief }, signal)
+          : aiCreatorApi.artPrompt(context.session.id, brief, signal);
+      const prepared = kind === 'prompt' || (!prompt.trim() && notes.trim()) ? await describe() : undefined;
+      if (prepared) { setPrompt(prepared.prompt); setFallback(prepared.fallback); }
+      if (kind === 'prompt') return;
+      const generate = { style, aspect_ratio: ratio, provider_id: provider || undefined,
+        prompt: prepared?.prompt || prompt.trim() || undefined };
+      const usedFallback = prepared?.fallback ?? fallback;
+      if (context.mode === 'character') {
+        const result = await charactersApi.generateArt(context.id, { ...generate, ...character, set_as_avatar: asAvatar }, signal);
+        setPreview(result.asset.asset_path);
+        setPrompt(result.asset.prompt);
+        setFallback(result.fallback || usedFallback);
+        await context.onGenerated?.(result.character);
+        await refresh('characters');
+      } else if (context.mode === 'world') {
+        const result = await lorebooksApi.generateArt(context.id, { ...generate, ...world }, signal);
+        setPreview(result.asset_path);
+        setPrompt(result.prompt);
+        setFallback(result.fallback || usedFallback);
+        await context.onGenerated?.(result.lorebook);
+        await refresh('lorebooks', 'chats');
+      } else {
+        const result = await aiCreatorApi.generateArt(context.session.id, generate, signal);
+        setPreview(result.asset_path);
+        setPrompt(result.prompt);
+        setFallback(result.fallback || usedFallback);
+        await context.onGenerated(result.session);
+      }
+    } catch (error) { if (!signal.aborted) reportError(error); }
+    finally { active.current = undefined; setStatus(undefined); }
+  }
+
+  const nextImage = context.mode === 'creator' ? '替换草稿配图' : saveBehavior[target];
+
+  return <>
+    <Dialog open title="AI 生图" onOpenChange={(open) => { if (!open && !status) close(); }} className="art-dialog"
+      footer={!!providers?.length && <>
+        {status ? <Button onClick={() => active.current?.abort()}><Square />取消生成</Button>
+          : <><Button disabled={!valid} onClick={() => void request('prompt')}><Sparkles />AI 润色提示词</Button>
+            <Button variant="primary" disabled={!valid} onClick={() => void request('image')}><ImagePlus />{preview ? '再生成一张' : '开始生图'}</Button>
+            {preview && <Button onClick={close}>完成</Button>}</>}
+      </>}>
+      {!providers ? <Skeleton lines={3} /> : !providers.length ? <EmptyState icon={<ImagePlus />} title="尚未配置生图服务"
+        description="添加生图服务后可生成图片。没有文本模型时，也可以使用模板提示词。"
+        action={<Button variant="primary" onClick={() => setSettings(true)}>去配置生图服务</Button>} />
+        : <div className="art-workspace">
+          <div className="stack">
+            {context.mode !== 'creator' && !(context.mode === 'world' && context.entryId)
+              ? <Select label="生图目标" value={target} options={targets} disabled={Boolean(status)} onChange={changedTarget} />
+              : <p className="muted text-sm">{target === 'entry' ? '词条插画' : target === 'avatar' ? '角色草稿头像' : '世界草稿封面'}</p>}
+            {target === 'entry' && context.mode === 'world' && !context.entryId && <Select label="词条" value={entry} onChange={setEntry}
+              disabled={Boolean(status)} options={(context.entries ?? []).map(({ id, name }) => ({ value: id, label: name || '未命名词条' }))} />}
+            {target === 'scene' && <Field label="场景标题">{(id) => <Input id={id} maxLength={120} disabled={Boolean(status)}
+              value={title} onChange={(event) => setTitle(event.target.value)} />}</Field>}
+            {target === 'expression' && <>
+              <Field label="表情名称">{(id) => <Input id={id} maxLength={40} disabled={Boolean(status)} value={expression}
+                onChange={(event) => setExpression(event.target.value)} />}</Field>
+              <div className="toolbar">{characterExpressionPresets.map((value) =>
+                <Button key={value} size="sm" disabled={Boolean(status)} aria-pressed={expression === value} onClick={() => setExpression(value)}>{value}</Button>)}</div>
+            </>}
+            <div className="field-grid">
+              <Field label="画风">{(id) => <Select id={id} label="画风" value={style} options={drawingStyles} onChange={setStyle} disabled={Boolean(status)} />}</Field>
+              <Field label="画幅">{(id) => <Select id={id} label="画幅" value={ratio} options={selectedRatios.map((value) => ({ value, label: value }))}
+                onChange={setRatio} disabled={Boolean(status)} />}</Field>
+            </div>
+            <Field label="生图服务商">{(id) => <Select id={id} label="生图服务商" value={provider}
+              options={[{ value: '', label: '使用默认生图服务' }, ...providers.map(({ id, name }) => ({ value: id, label: name }))]}
+              onChange={setProvider} disabled={Boolean(status)} />}</Field>
+            {context.mode === 'character' && target !== 'avatar' && <Switch label="同时设为头像" checked={asAvatar} onChange={setAsAvatar} disabled={Boolean(status)} />}
+            <Field label="补充描写">{(id) => <Textarea id={id} rows={2} value={notes} maxLength={1000} disabled={Boolean(status)}
+              onChange={(event) => setNotes(event.target.value)} />}</Field>
+            <Field label="英文生图提示词">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
+              onChange={(event) => setPrompt(event.target.value)} />}</Field>
+            {fallback && <Badge variant="info">使用模板提示词</Badge>}
+          </div>
+          <div className="stack">
+            <div className="art-preview">
+              {preview ? <img src={assetUrl(preview)} alt="生成结果" /> : <div className="art-placeholder">
+                <ImagePlus size={24} aria-hidden="true" /><p>{status === 'image' ? '正在生成图片…' : status === 'prompt' ? '正在准备提示词…' : '生成结果将在这里显示'}</p>
+              </div>}
+            </div>
+            {preview && <p className="muted text-sm" role="status">
+              已自动保存。再次生图会{nextImage}{asAvatar && context.mode === 'character' && target !== 'avatar' ? '，并更换头像' : ''}。
+            </p>}
+          </div>
+        </div>}
+    </Dialog>
+    {settings && <Suspense fallback={null}><SystemSettingsModal onMediaClose={() => setSettings(false)} /></Suspense>}
+  </>;
+}

@@ -33,6 +33,7 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
   const portraits = portraitOptions(chat.character);
   const background = assets?.find(({ path }) => path === visual.background_path);
   const samples = [...(assets?.map(({ name, path }) => ({ label: name, value: path })) ?? []),
+    ...(chat.visual_config.background_path?.startsWith('lorebooks/') ? [{ label: '世界书场景', value: chat.visual_config.background_path }] : []),
     ...(chat.illustrations ?? []).map(({ id, asset_path }) => ({ label: '剧情插画 · ' + id.slice(0, 6), value: asset_path })),
     ...portraits.map((item) => ({ label: item.name, value: item.path }))];
   const unique = [...new Map(samples.map((item) => [item.value, item])).values()];

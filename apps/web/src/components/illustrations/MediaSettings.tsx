@@ -84,7 +84,7 @@ function EmbeddingForm({ initial }: { initial: PublicEmbeddingConfig }) {
   </form>;
 }
 
-export default function MediaSettings() {
+export default function MediaSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const [editor, setEditor] = useState<PublicImageProvider | 'new'>();
   const [remove, setRemove] = useState<PublicImageProvider>();
   const [config, setConfig] = useState<PublicEmbeddingConfig>();
@@ -92,9 +92,11 @@ export default function MediaSettings() {
   const providers = useCatalog((state) => state.imageProviders);
   const refresh = useCatalog((state) => state.refresh);
   const { run, busy } = useAction();
-  useEffect(() => { void vaultApi.embedding().then(setConfig).catch(() => setFailed(true)); }, []);
-  return <div className="view-scroll"><div className="view-container stack">
-    <ViewHeading title="生图与回忆检索" actions={<Button variant="primary" onClick={() => setEditor('new')}><ImagePlus />添加生图服务</Button>} />
+  useEffect(() => {
+    if (!embedded) void vaultApi.embedding().then(setConfig).catch(() => setFailed(true));
+  }, [embedded]);
+  return <div className={embedded ? 'stack' : 'view-scroll'}><div className={embedded ? 'stack' : 'view-container stack'}>
+    <ViewHeading title={embedded ? '生图服务' : '生图与回忆检索'} actions={<Button variant="primary" onClick={() => setEditor('new')}><ImagePlus />添加生图服务</Button>} />
     {!providers ? <Skeleton lines={2} /> : providers.length === 0 ? <p className="muted">添加生图服务后，消息可生成剧情插画。</p>
       : providers.map((provider) => <div key={provider.id} className="panel stack">
         <div className="toolbar"><strong className="break-text">{provider.name}</strong><Badge>{types[provider.type]}</Badge>{provider.is_default && <Badge>默认</Badge>}</div>
@@ -104,7 +106,7 @@ export default function MediaSettings() {
           <Button size="icon" variant="ghost" aria-label={'删除生图服务 ' + provider.name} onClick={() => setRemove(provider)}><Trash2 /></Button>
         </div>
       </div>)}
-    {config ? <EmbeddingForm initial={config} /> : failed ? <p role="alert">无法加载回忆检索设置。</p> : <Skeleton lines={2} />}
+    {!embedded && (config ? <EmbeddingForm initial={config} /> : failed ? <p role="alert">无法加载回忆检索设置。</p> : <Skeleton lines={2} />)}
     {editor && <ImageEditor current={editor === 'new' ? undefined : editor} close={() => setEditor(undefined)} />}
     <ConfirmDialog confirm={remove && {
       title: '删除生图服务？', description: remove.name, action: async () => { await imageApi.removeProvider(remove.id); await refresh('imageProviders'); },

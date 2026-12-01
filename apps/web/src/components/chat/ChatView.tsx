@@ -2,7 +2,7 @@ import { ArrowDown, Cable, Download, Ellipsis, MessageSquare, Pencil, Plus, Spar
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { stateEnabled } from '@tavern/shared/state-utils';
-import type { ChatDetail } from '@tavern/shared';
+import type { Chat, ChatDetail } from '@tavern/shared';
 import { toast } from 'sonner';
 import { assetUrl } from '../../api/client';
 import { chatsApi } from '../../api/chats';
@@ -12,8 +12,7 @@ import { usePlayer } from '../../stores/account.store';
 import { useCatalog } from '../../stores/catalog.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
-import { Field } from '../Field';
-import { Button, ConfirmDialog, Dialog, DropdownMenu, EmptyState, Input, Skeleton } from '../ui';
+import { Button, ConfirmDialog, DropdownMenu, EmptyState, Skeleton } from '../ui';
 import type { Confirm } from '../ui';
 import { useRegexDisplay } from '../regex/use-regex-display';
 import { chosenPortrait, displayPath } from './chat-visuals';
@@ -23,23 +22,24 @@ import { MessageBubble } from './MessageBubble';
 const VisualNovelStage = lazy(() => import('./VisualNovelStage'));
 const StateHudPanel = lazy(() => import('../state/StateHudPanel'));
 
-function Transcript({ chat }: { chat: ChatDetail }) {
+type ChatAction = (chat: Pick<Chat, 'id' | 'title'>) => void;
+type ChatActions = { onRename: ChatAction; onDelete: ChatAction };
+
+function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatActions) {
   const player = usePlayer();
-  const { load, patch, generation, compact } = useChat();
+  const { load, generation, compact } = useChat();
   const desktop = useMedia('(min-width: 1280px)');
   const showMemory = useUI((state) => state.showMemory);
   const compacting = useChat((state) => state.compacting.has(chat.id));
-  const { navigate, setQuickConnect } = useUI();
+  const setQuickConnect = useUI((state) => state.setQuickConnect);
   const refresh = useCatalog((state) => state.refresh);
   const [confirm, setConfirm] = useState<Confirm>();
-  const [renaming, setRenaming] = useState(false);
-  const [title, setTitle] = useState(chat.title);
   const [scrolled, setScrolled] = useState(false);
   const feed = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const anchor = useRef(true);
   const hudDock = useRef<HTMLDivElement>(null);
-  const { busy, run } = useAction();
+  const { run } = useAction();
   const active = generation?.id === chat.id;
   const config = chat.character.state_config;
   const hud = stateEnabled(config, chat.state_enabled);
@@ -84,15 +84,8 @@ function Transcript({ chat }: { chat: ChatDetail }) {
               label: '导出对话 · ' + (format === 'markdown' ? 'Markdown' : format.toUpperCase()), icon: <Download size={16} />,
               select: () => downloadFile(chatsApi.export(chat.id, format)),
             })),
-            { label: '重命名会话', icon: <Pencil size={16} />, disabled: active, select: () => { setTitle(chat.title); setRenaming(true); } },
-            { label: '删除会话', icon: <Trash2 size={16} />, disabled: active, danger: true, select: () => setConfirm({
-              title: '删除会话？', description: `「${chat.title}」及其中的消息都会删除。`, action: async () => {
-                await chatsApi.remove(chat.id);
-                await refresh('chats');
-                navigate('chats', useCatalog.getState().chats?.[0]?.id);
-                toast.success('会话已删除');
-              },
-            }) },
+            { label: '重命名会话', icon: <Pencil size={16} />, disabled: active, select: () => onRename(chat) },
+            { label: '删除会话', icon: <Trash2 size={16} />, disabled: active, danger: true, select: () => onDelete(chat) },
           ]} />
         </div>
         {(!chat.provider || !chat.model) && <div className="notice provider-notice"><Cable size={19} aria-hidden="true" />
@@ -122,18 +115,11 @@ function Transcript({ chat }: { chat: ChatDetail }) {
     </div>
     {scrolled && <div className="scroll-anchor"><Button onClick={() => { anchor.current = true; toBottom(); setScrolled(false); }}><ArrowDown />回到底部</Button></div>}
     <Composer chat={chat} />
-    <Dialog open={renaming} onOpenChange={setRenaming} title="重命名会话">
-      <form className="stack" onSubmit={(event) => {
-        event.preventDefault();
-        if (title.trim()) void run(async () => { await patch(chat.id, { title: title.trim() }); setRenaming(false); }, '会话已重命名');
-      }}><Field label="会话标题">{(id) => <Input id={id} autoFocus required value={title} onChange={(event) => setTitle(event.target.value)} />}</Field>
-        <div className="toolbar justify-end"><Button onClick={() => setRenaming(false)}>取消</Button><Button type="submit" variant="primary" loading={busy}>保存标题</Button></div></form>
-    </Dialog>
     <ConfirmDialog confirm={confirm} onClose={() => setConfirm(undefined)} />
   </div>;
 }
 
-export function ChatView({ id }: { id: string }) {
+export function ChatView({ id, ...actions }: { id: string } & ChatActions) {
   const { detail, loading } = useChat();
   const { setNewChat, navigate } = useUI();
   const chats = useCatalog((state) => state.chats);
@@ -151,5 +137,5 @@ export function ChatView({ id }: { id: string }) {
   </div>;
   return detail.visual_config.vn_mode ? <Suspense fallback={<Skeleton lines={3} />}>
     <VisualNovelStage key={id} chat={detail} />
-  </Suspense> : <Transcript key={id} chat={detail} />;
+  </Suspense> : <Transcript key={id} chat={detail} {...actions} />;
 }

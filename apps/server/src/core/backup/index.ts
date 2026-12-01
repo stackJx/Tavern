@@ -130,6 +130,9 @@ function validate(db: Database, current = false) {
     db.prepare('SELECT exposed_to_players, allowed_models_json FROM providers LIMIT 0');
     db.prepare('SELECT owner_user_id, current_draft_json, locked_fields_json FROM ai_creator_sessions LIMIT 0');
     db.prepare('SELECT session_id, seq, draft_snapshot_json, changed_fields_json FROM ai_creator_turns LIMIT 0');
+    db.prepare('SELECT cover_path, assets_json FROM lorebooks LIMIT 0');
+    db.prepare('SELECT image_path FROM lorebook_entries LIMIT 0');
+    db.prepare('SELECT draft_art_path FROM ai_creator_sessions LIMIT 0');
     loadAuth(db);
   }
 }

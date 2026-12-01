@@ -1,5 +1,5 @@
 import { characterStateConfigSchema } from '@tavern/shared';
-import { ArrowUpRight, Download, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
+import { ArrowUpRight, Download, ImagePlus, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { charactersApi } from '../../api/characters';
@@ -13,9 +13,11 @@ import { StateConfigTab } from '../state/StateConfigTab';
 import { Avatar } from '../Avatar';
 import { Field } from '../Field';
 import { FileButton } from '../FileButton';
-import { Badge, Button, ConfirmDialog, Drawer, Input, Skeleton, Tabs, Switch, TagInput, Textarea, buttonClass } from '../ui';
-import type { Confirm } from '../ui';
+import { Badge, Button, Drawer, Input, Skeleton, Tabs, Switch, TagInput, Textarea, buttonClass } from '../ui';
+import { CharacterArtTab } from './CharacterArtTab';
+import { CharacterDeleteDialog } from './CharacterDeleteDialog';
 
+const ArtGeneratorModal = lazy(() => import('../illustrations/ArtGeneratorModal'));
 const AiCreatorModal = lazy(() => import('../ai-assist/AiCreatorModal'));
 const VaultManager = lazy(() => import('../vault/VaultManager'));
 
@@ -40,7 +42,10 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
   const [tab, setTab] = useState('basic');
   const [draft, setDraft] = useState<Draft>(current ?? blank);
   const [avatar, setAvatar] = useState(current?.avatar_path);
-  const [confirm, setConfirm] = useState<Confirm>();
+  const [artCard, setArtCard] = useState(current);
+  const [avatarArt, setAvatarArt] = useState(false);
+  const updateArt = (card: CharacterDetail) => { setArtCard(card); setAvatar(card.avatar_path); };
+  const [deleting, setDeleting] = useState(false);
   const { busy, run } = useAction();
   const id = current?.id;
   const update = (parts: Partial<Draft>) => setDraft((before) => ({ ...before, ...parts }));
@@ -75,9 +80,10 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
           <div className="toolbar"><Avatar name={draft.name} path={avatar} className="avatar-preview" />
             {id && <FileButton accept=".png,.jpg,.jpeg,.gif,.webp" disabled={busy} onFile={(file) => void run(async () => {
               const updated = await charactersApi.avatar(id, file);
-              setAvatar(updated.avatar_path);
+              updateArt(updated);
               await refresh('characters');
-            }, '头像已更新')}><Upload />替换头像</FileButton>}</div>
+            }, '头像已更新')}><Upload />替换头像</FileButton>}
+            {id && <Button onClick={() => setAvatarArt(true)}><ImagePlus />AI 生成头像</Button>}</div>
           <Field label="名称">{(inputId) => <Input id={inputId} value={draft.name} onChange={(event) => update({ name: event.target.value })} />}</Field>
           <Field label="标签">{(inputId) => <TagInput id={inputId} label="角色标签" value={draft.tags} onChange={(tags) => update({ tags })} />}</Field>
           {renderFields(basicFields)}
@@ -112,6 +118,7 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
               : <p className="muted text-sm">暂无可绑定的世界书。</p>}
           </div>
         </div> },
+        ...(artCard ? [{ id: 'art', label: '立绘与表情', content: <CharacterArtTab card={artCard} onUpdated={updateArt} /> }] : []),
         { id: 'state', label: '状态栏', content: <StateConfigTab config={draft.state_config} characterName={draft.name}
           onChange={(state_config) => update({ state_config })} /> },
         { id: 'voice', label: '语音', content: <CharacterVoicePanel value={draft.voice_config} change={(voice_config) => update({ voice_config })} /> },
@@ -127,20 +134,15 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
               <Download size={16} />{format.toUpperCase()}</a>)}
           </div></div>
           <div className="panel stack"><h3>删除角色</h3><p className="muted text-sm">角色的会话和本地头像资源也会被删除。</p>
-            <Button variant="danger" disabled={busy} onClick={() => setConfirm({
-              title: '删除角色？', description: `「${current.name}」及它的会话和资源将被永久删除。`, action: async () => {
-                await charactersApi.remove(id);
-                await refresh('characters', 'chats', 'lorebooks');
-                close();
-                toast.success('角色已删除');
-              },
-            })}><Trash2 />删除角色</Button>
+            <Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}><Trash2 />删除角色</Button>
           </div>
         </div> : <p className="muted">保存角色后即可导出。</p> },
       ]} />
       <div className="toolbar justify-end character-form-actions"><Button onClick={close} disabled={busy}>取消</Button><Button type="submit" variant="primary" loading={busy}>保存角色</Button></div>
     </form>
-    <ConfirmDialog confirm={confirm} onClose={() => setConfirm(undefined)} />
+    {avatarArt && id && <Suspense fallback={null}><ArtGeneratorModal mode="character" id={id} target="avatar"
+      onGenerated={updateArt} close={() => setAvatarArt(false)} /></Suspense>}
+    {deleting && current && <CharacterDeleteDialog targets={[current]} onClose={() => setDeleting(false)} onDeleted={close} />}
   </>;
 }
 

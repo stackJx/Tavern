@@ -445,7 +445,14 @@ CREATE TABLE IF NOT EXISTS ai_creator_turns (
 CREATE INDEX IF NOT EXISTS idx_ai_creator_turns_session_seq ON ai_creator_turns(session_id, seq ASC);
 `;
 
-export const schemaVersion = 9;
+const managementAndArtSql = `
+ALTER TABLE lorebooks ADD COLUMN cover_path TEXT;
+ALTER TABLE lorebooks ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE lorebook_entries ADD COLUMN image_path TEXT;
+ALTER TABLE ai_creator_sessions ADD COLUMN draft_art_path TEXT;
+`;
+
+export const schemaVersion = 10;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -485,6 +492,10 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 9)) {
       db.exec(aiCreatorSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 9, 'ai_creator_sessions', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 10)) {
+      db.exec(managementAndArtSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 10, 'management_and_world_character_art', new Date().toISOString());
     }
   });
 }

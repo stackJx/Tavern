@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   aiCharacterDraftSchema, aiCreatorCreateSessionSchema, aiCreatorTurnStreamRequestSchema, aiCreatorUpdateSessionSchema,
   characterInputSchema, creatorCharacterDraftSchema, creatorKindSchema, creatorLoreEntrySchema, creatorLorebookDraftSchema,
-  idSchema, lorebookInputSchema, loreEntryInputSchema,
+  idSchema, lorebookInputSchema, loreEntryInputSchema, creatorDraftArtPromptRequestSchema, creatorDraftArtGenerateRequestSchema,
 } from '@tavern/shared';
 import type { AiCreatorSession, AiCreatorSseEvents, Character, CreatorLoreEntry } from '@tavern/shared';
 import { Hono } from 'hono';
@@ -11,6 +11,15 @@ import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { coCreate } from '../core/ai-assist/co-creator.js';
 import type { ActiveCreatorStreams } from '../core/ai-assist/co-creator.js';
+import { clearDanglingVisualPaths, copyCreatorArtToCharacter, copyCreatorArtToLorebook,
+  removeCharacterRelativeAsset, removeCreatorDraftArtFile, removeCreatorDraftDir, removeLorebookArtFiles, saveCreatorDraftArt,
+} from '../core/image-gen/art-files.js';
+import { buildCharacterArtPrompt } from '../core/image-gen/character-art.js';
+import type { ArtPromptOptions } from '../core/image-gen/character-art.js';
+import { buildWorldArtPrompt } from '../core/image-gen/world-art.js';
+import type { Fetch } from '../core/providers/adapter.js';
+import { renderArt } from './art-render.js';
+import { detachedAvatar } from './character-art.js';
 import { mergeDraftPatch } from '../core/ai-assist/merge.js';
 import type { createAdapters } from '../core/providers/index.js';
 import { transaction } from '../db/connection.js';
@@ -40,7 +49,7 @@ function draftFor(session: AiCreatorSession, input: unknown) {
     : parse(creatorLorebookDraftSchema.strict(), input);
 }
 
-export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams) {
+export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string) {
   const { aiCreator, characters, lorebooks, providers } = repos;
   const get = (id: string) => requireFound(aiCreator.get(id), 'Creator session');
   const idle = (id: string) => {
@@ -70,12 +79,45 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
     return id;
   }
 
+  function describe(session: AiCreatorSession, options: ArtPromptOptions, signal: AbortSignal) {
+    const context = { repos, adapters, signal };
+    return session.kind === 'character'
+      ? buildCharacterArtPrompt(context, session.current_draft, { ...options, target: 'avatar' })
+      : buildWorldArtPrompt(context, { name: session.title, description: '', entries: session.current_draft.entries }, { ...options, target: 'cover' });
+  }
+
+  function removeAppliedArt(path: string) {
+    if (path.startsWith('lorebooks/')) removeLorebookArtFiles(assetRoot, [path]);
+    else {
+      const split = path.indexOf('/');
+      if (split > 0) removeCharacterRelativeAsset(assetRoot, path.slice(0, split), path.slice(split + 1));
+    }
+  }
+
   function apply(session: AiCreatorSession) {
-    return transaction(db, () => {
+    let copied: string | undefined;
+    let previousPath: string | undefined;
+    const source = session.draft_art_path;
+    const copy = (id: string) => {
+      if (!source) return;
+      if (!source.startsWith(`creator-drafts/${session.id}/`)) throw new ApiError(409, 'DRAFT_ART_MISSING', 'The draft image is unavailable');
+      try {
+        copied = session.kind === 'character' ? copyCreatorArtToCharacter(assetRoot, source, id)
+          : copyCreatorArtToLorebook(assetRoot, source, id);
+        return copied;
+      } catch { throw new ApiError(409, 'DRAFT_ART_MISSING', 'The draft image is unavailable'); }
+    };
+    const save = () => transaction(db, () => {
       if (session.kind === 'lorebook') {
         const draft = session.current_draft;
         if (!draft.entries.some(({ selected }) => selected)) throw new ApiError(400, 'DRAFT_INCOMPLETE', 'Select at least one worldbook entry');
         const id = importLore(session.target_lorebook_id, session.title, draft.entries);
+        const cover_path = copy(id);
+        if (cover_path) {
+          previousPath = lorebooks.get(id)?.cover_path ?? undefined;
+          lorebooks.update(id, { cover_path });
+          if (previousPath) clearDanglingVisualPaths(repos, [previousPath]);
+        }
         return { session: aiCreator.update(session.id, { status: 'saved', target_lorebook_id: id })!, lorebook: lorebooks.detail(id)! };
       }
       const { lore_entries, ...draft } = session.current_draft;
@@ -93,12 +135,26 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       const untouched = previous && projected && Object.fromEntries(characterFields
         .filter((field) => isDeepStrictEqual(projected[field], draft[field]))
         .map((field) => [field, previous[field]]));
-      const character = previous ? characters.update(previous.id, { ...input, ...untouched })!
+      let character = previous ? characters.update(previous.id, { ...input, ...untouched })!
         : characters.insert(characterInputSchema.parse(input));
+      const avatar_path = copy(character.id);
+      if (avatar_path) {
+        previousPath = detachedAvatar(character, avatar_path);
+        character = characters.update(character.id, { avatar_path })!;
+        if (previousPath) clearDanglingVisualPaths(repos, [previousPath]);
+      }
       return { session: aiCreator.update(session.id, {
         status: 'saved', target_character_id: character.id, target_lorebook_id: embedded_lorebook_id,
       })!, character };
     });
+    try {
+      const result = save();
+      if (previousPath) removeAppliedArt(previousPath);
+      return result;
+    } catch (error) {
+      if (copied) removeAppliedArt(copied);
+      throw error;
+    }
   }
 
   return new Hono()
@@ -136,7 +192,39 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       get(id);
       idle(id);
       aiCreator.remove(id);
+      removeCreatorDraftDir(assetRoot, id);
       return c.json({ ok: true });
+    })
+    .post('/:id/art/prompt', async (c) => {
+      const options = parse(creatorDraftArtPromptRequestSchema, await readJson(c));
+      return c.json(await describe(get(c.req.param('id')), options, c.req.raw.signal));
+    })
+    .post('/:id/art/generate', async (c) => {
+      const id = c.req.param('id');
+      const input = parse(creatorDraftArtGenerateRequestSchema, await readJson(c));
+      const session = get(id);
+      idle(id);
+      const controller = new AbortController();
+      active.set(id, controller);
+      try {
+        const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
+        const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, c.req.raw.signal]),
+          (signal) => describe(session, { style: input.style }, signal));
+        const draft_art_path = saveCreatorDraftArt(assetRoot, id, image.ext, image.bytes);
+        let updated;
+        try { updated = requireFound(aiCreator.update(id, { draft_art_path }), 'Creator session'); }
+        catch (error) { removeCreatorDraftArtFile(assetRoot, draft_art_path); throw error; }
+        if (session.draft_art_path) removeCreatorDraftArtFile(assetRoot, session.draft_art_path);
+        return c.json({ session: updated, asset_path: draft_art_path, prompt: image.prompt, fallback: image.fallback }, 201);
+      } finally { active.delete(id); }
+    })
+    .delete('/:id/art', (c) => {
+      const id = c.req.param('id');
+      const session = get(id);
+      idle(id);
+      const updated = aiCreator.update(id, { draft_art_path: null });
+      if (session.draft_art_path) removeCreatorDraftArtFile(assetRoot, session.draft_art_path);
+      return c.json(updated);
     })
     .post('/:id/revert', async (c) => {
       const id = c.req.param('id');

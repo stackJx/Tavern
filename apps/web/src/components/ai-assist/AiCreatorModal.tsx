@@ -1,5 +1,5 @@
 import type { AiCreatorSession, AiCreatorSessionDetail, AiCreatorTurn, CreatorLockableField } from '@tavern/shared';
-import { History, Plus, Send, Sparkles, Square, Trash2 } from 'lucide-react';
+import { FolderOpen, History, Plus, Send, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Tabs as RadixTabs } from 'radix-ui';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -44,7 +44,8 @@ export default function AiCreatorModal(props: Props) {
   const [tab, setTab] = useState('discussion');
   const [warning, setWarning] = useState('');
   const [dirty, setDirty] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [manageDrafts, setManageDrafts] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<AiCreatorSession>();
   const working = useRef<AiCreatorSessionDetail>(undefined);
   const revision = useRef(0);
   const savedRevision = useRef(0);
@@ -282,8 +283,8 @@ export default function AiCreatorModal(props: Props) {
           <Select label="近期草稿" value={session.id} onChange={switchSession} disabled={disabled}
             options={recent.map((item) => ({ value: item.id, label: (item.kind === 'character' && item.current_draft.name || item.title)
               + ' · ' + whenUpdated.format(new Date(item.updated_at)) }))} />
-          <Button size="icon" variant="ghost" aria-label="删除当前草稿" disabled={disabled}
-            onClick={() => setConfirmDelete(true)}><Trash2 /></Button>
+          <Button size="icon" variant="ghost" aria-label="管理草稿" disabled={disabled}
+            onClick={() => setManageDrafts(true)}><FolderOpen /></Button>
         </div>
         <Collapsible label="语言与模型">
           <div className="creator-settings">
@@ -369,7 +370,12 @@ export default function AiCreatorModal(props: Props) {
           </RadixTabs.Content>
           <RadixTabs.Content value="draft" forceMount className="creator-column creator-draft">
             <h2 className="creator-column-title">实时草案</h2>
-            <div className="creator-draft-scroll"><CreatorDraftPanel key={session.id} session={session} busy={disabled} highlighted={highlights}
+            <div className="creator-draft-scroll"><CreatorDraftPanel key={session.id} session={session} busy={disabled} highlighted={highlights} prepareArt={persist}
+              onArtUpdated={(updated) => {
+                if (working.current?.id !== updated.id) return;
+                adopt({ ...working.current, draft_art_path: updated.draft_art_path });
+                remember(updated);
+              }}
               onEdit={(current_draft, field) => edit({ current_draft }, field)} onLock={(field) => {
                 const locks = working.current!.locked_fields;
                 edit({ locked_fields: locks.includes(field) ? locks.filter((key) => key !== field) : [...locks, field] });
@@ -377,18 +383,33 @@ export default function AiCreatorModal(props: Props) {
           </RadixTabs.Content>
         </div>
       </RadixTabs.Root>
-      <ConfirmDialog confirm={confirmDelete ? {
-        title: '删除共创草稿？', description: '草案、共创对话和历史版本将永久删除。已保存的角色和世界书仍可使用。',
+      <Dialog open={manageDrafts} onOpenChange={setManageDrafts} title="管理近期草稿">
+        <div className="stack">{recent.map((item) => {
+          const label = item.kind === 'character' && item.current_draft.name || item.title;
+          return <div key={item.id} className="toolbar justify-between">
+            <span className="break-text">{label}{item.id === session.id && '（当前）'}</span>
+            <Button size="icon" variant="ghost" aria-label={'删除草稿 ' + label} onClick={() => setConfirmDelete(item)}><Trash2 /></Button>
+          </div>;
+        })}</div>
+      </Dialog>
+      <ConfirmDialog confirm={confirmDelete && {
+        title: '删除共创草稿？', description: `「${confirmDelete.title}」的草案、对话和历史版本将永久删除。已保存的角色和世界书仍可使用。`,
         action: async () => {
-          clearTimeout(pending.current);
-          await queue.current;
-          await aiCreatorApi.remove(session.id);
-          setRecent((items) => items.filter(({ id }) => id !== session.id));
-          working.current = undefined;
-          setSession(undefined);
-          setAttempt((value) => value + 1);
+          const current = confirmDelete.id === session.id;
+          if (current) {
+            clearTimeout(pending.current);
+            await queue.current;
+          }
+          await aiCreatorApi.remove(confirmDelete.id);
+          setRecent((items) => items.filter(({ id }) => id !== confirmDelete.id));
+          if (current) {
+            setManageDrafts(false);
+            working.current = undefined;
+            setSession(undefined);
+            setAttempt((value) => value + 1);
+          }
         },
-      } : undefined} onClose={() => setConfirmDelete(false)} />
+      }} onClose={() => setConfirmDelete(undefined)} />
     </>}
   </Dialog>;
 }

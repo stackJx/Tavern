@@ -1,10 +1,14 @@
-import { lazy, Suspense, useEffect } from 'react';
-import { Toaster } from 'sonner';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { toast, Toaster } from 'sonner';
+import type { Chat } from '@tavern/shared';
 import { ContextDrawer } from './components/layout/ContextDrawer';
 import { NewChatDialog } from './components/layout/NewChatDialog';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
-import { Drawer, Skeleton, TooltipProvider } from './components/ui';
+import { Button, ConfirmDialog, Dialog, Drawer, Input, Skeleton, TooltipProvider } from './components/ui';
+import { Field } from './components/Field';
+import { reportBatchDelete } from './components/ui/BatchManagement';
+import { useAction } from './lib/actions';
 import { useMedia } from './lib/use-media';
 import { useAccount, usePlayer } from './stores/account.store';
 import { useAmbience } from './stores/ambience.store';
@@ -37,7 +41,16 @@ export function App() {
   const quickConnect = useUI((state) => state.quickConnect);
   const cloudAdmin = useAccount((state) => state.account?.user?.role === 'admin');
   const allowed = (view !== 'admin' || cloudAdmin) && (!player || ['chats', 'characters', 'personas'].includes(view));
-  const { load, detail } = useChat();
+  const { load, detail, patch, remove, batchRemove } = useChat();
+  type ChatTarget = Pick<Chat, 'id' | 'title'>;
+  const [deleting, setDeleting] = useState<{ ids: string[]; title?: string }>();
+  const [batchResetVersion, setBatchResetVersion] = useState(0);
+  const [renaming, setRenaming] = useState<ChatTarget>();
+  const renameAction = useAction();
+  const requestDelete = (chat: ChatTarget) => setDeleting({ ids: [chat.id], title: chat.title });
+  const requestBatch = (ids: string[]) => setDeleting({ ids });
+  const actions = { onDelete: requestDelete, onRename: setRenaming };
+
   const refresh = useCatalog((state) => state.refresh);
   const recent = useCatalog((state) => state.chats);
   const desktop = useMedia('(min-width: 1280px)');
@@ -73,17 +86,47 @@ export function App() {
   const waiting = opening && (!recent || recent.length > 0);
   return <TooltipProvider>
     <div className="app-shell">
-      <aside className={'sidebar' + (collapsed ? ' is-collapsed' : '')} aria-label="侧栏"><Sidebar compact={collapsed} /></aside>
+      <aside className={'sidebar' + (collapsed ? ' is-collapsed' : '')} aria-label="侧栏"><Sidebar compact={collapsed} {...actions} onBatchDelete={requestBatch} batchResetVersion={batchResetVersion} /></aside>
       <main className="workspace">
-        <TopBar desktop={desktop} />
+        <TopBar desktop={desktop} {...actions} />
         {waiting ? <div className="view-container"><Skeleton lines={5} /></div>
           : View ? <Suspense fallback={<div className="view-container"><Skeleton lines={5} /></div>}>
             {opening ? <views.characters id="" stage /> : <View id={recordId} />}
-          </Suspense> : <Suspense fallback={<div className="view-container"><Skeleton lines={4} /></div>}><ChatView id={recordId} /></Suspense>}
+          </Suspense> : <Suspense fallback={<div className="view-container"><Skeleton lines={4} /></div>}><ChatView id={recordId} {...actions} /></Suspense>}
       </main>
       {chat && !player && <ContextDrawer chat={chat} desktop={desktop} />}
     </div>
-    {mobile && <Drawer side="left" className="mobile-nav" open={leftOpen} onOpenChange={setLeft} title="AI 酒馆"><Sidebar mobile /></Drawer>}
+    {mobile && <Drawer side="left" className="mobile-nav" open={leftOpen} onOpenChange={setLeft} title="AI 酒馆"><Sidebar mobile {...actions} onBatchDelete={requestBatch} batchResetVersion={batchResetVersion} /></Drawer>}
+    <Dialog open={Boolean(renaming)} onOpenChange={(open) => { if (!open && !renameAction.busy) setRenaming(undefined); }} title="重命名会话">
+      {renaming && <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        if (!renaming.title.trim()) return;
+        void renameAction.run(async () => {
+          await patch(renaming.id, { title: renaming.title.trim() });
+          setRenaming(undefined);
+        }, '会话已重命名');
+      }}>
+        <Field label="会话标题">{(id) => <Input id={id} autoFocus required value={renaming.title}
+          onChange={(event) => setRenaming({ ...renaming, title: event.target.value })} />}</Field>
+        <div className="toolbar justify-end"><Button disabled={renameAction.busy} onClick={() => setRenaming(undefined)}>取消</Button>
+          <Button variant="primary" type="submit" loading={renameAction.busy}>保存标题</Button></div>
+      </form>}
+    </Dialog>
+    <ConfirmDialog confirm={deleting && {
+      title: '删除会话？',
+      description: deleting.title ? `「${deleting.title}」及其中的消息将被永久删除。`
+        : `将永久删除选中的 ${deleting.ids.length} 场会话及其中的消息。`,
+      action: async () => {
+        if (deleting.title) {
+          await remove(deleting.ids[0]);
+          toast.success('会话已删除');
+        } else {
+          const result = await batchRemove(deleting.ids);
+          setBatchResetVersion((version) => version + 1);
+          reportBatchDelete(result);
+        }
+      },
+    }} onClose={() => setDeleting(undefined)} />
     <NewChatDialog />
     {!player && quickConnect && <Suspense fallback={null}><QuickConnectModal /></Suspense>}
     {!player && systemSettings && <Suspense fallback={null}><SystemSettingsModal /></Suspense>}

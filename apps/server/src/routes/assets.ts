@@ -6,29 +6,32 @@ import type { Context } from 'hono';
 import { canReadCharacterAsset, isPlayer } from '../core/shield/sanitize.js';
 import { safeAssetPath } from '../core/card-parser/charx.js';
 import { nanoid } from 'nanoid';
+import { artFilename, validArtId } from '../core/image-gen/art-files.js';
+import { hasLorebookArt } from '../core/image-gen/world-art.js';
 import { illustrationFilename } from '../core/image-gen/files.js';
 import { mediaType, validateAvatar } from '../core/card-parser/media.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { ApiError, readUpload } from './http.js';
 
-export async function localAsset(assetRoot: string, id: string, resource: string) {
+export async function localAsset(assetRoot: string, id: string, resource: string, strict = false) {
   if (!/^[A-Za-z0-9_-]+$/.test(id) || !safeAssetPath(resource) || !mediaType(resource)) return;
   try {
     const root = await realpath(assetRoot);
     const path = await realpath(join(root, id, resource));
-    if (path.startsWith(join(root, id) + sep)) return path;
+    if (strict ? path === join(root, id, resource) : path.startsWith(join(root, id) + sep)) return path;
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
   }
 }
 
-export function assetRoutes({ characters, personas, chats }: Repositories, assetRoot: string) {
+export function assetRoutes({ characters, personas, chats, lorebooks, aiCreator }: Repositories, assetRoot: string) {
   async function read(c: Context, root: string, id: string, prefixSegments: number, exists: (resource: string) => boolean, ranges = false) {
     const encodedPath = new URL(c.req.url).pathname.split('/').slice(prefixSegments).join('/');
     let resource: string;
     try { resource = decodeURIComponent(encodedPath); }
     catch { throw new ApiError(400, 'INVALID_ASSET_PATH', 'Invalid asset path'); }
-    const path = exists(resource) && await localAsset(root, id, resource);
+    const privateArt = id === 'lorebooks' || id === 'creator-drafts';
+    const path = exists(resource) && await localAsset(root, id, resource, privateArt);
     if (!path) throw new ApiError(404, 'NOT_FOUND', 'Asset not found');
     const file = await open(path, 'r').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') throw new ApiError(404, 'NOT_FOUND', 'Asset not found');
@@ -39,7 +42,7 @@ export function assetRoutes({ characters, personas, chats }: Repositories, asset
       if (!info.isFile()) throw new ApiError(404, 'NOT_FOUND', 'Asset not found');
       const headers = new Headers({
         'Content-Type': mediaType(resource)!, 'Content-Length': String(info.size),
-        'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': privateArt ? 'private, no-store' : 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff',
       });
       const range = ranges && c.req.header('range');
       if (ranges) headers.set('Accept-Ranges', 'bytes');
@@ -142,6 +145,18 @@ export function assetRoutes({ characters, personas, chats }: Repositories, asset
       const id = c.req.param('personaId');
       return read(c, join(assetRoot, 'personas'), id, 5, (resource) =>
         personas.get(id)?.avatar_path === `personas/${id}/${resource}`);
+    })
+    .get('/lorebooks/:lorebookId/:name', (c) => {
+      const { lorebookId, name } = c.req.param();
+      if (isPlayer()) throw new ApiError(403, 'FORBIDDEN', 'Administrator access required');
+      return read(c, assetRoot, 'lorebooks', 4, (resource) => validArtId(lorebookId) && artFilename(name)
+        && resource === lorebookId + '/' + name && hasLorebookArt(lorebooks.detail(lorebookId), 'lorebooks/' + resource));
+    })
+    .get('/creator-drafts/:sessionId/:name', (c) => {
+      const { sessionId, name } = c.req.param();
+      if (isPlayer()) throw new ApiError(403, 'FORBIDDEN', 'Administrator access required');
+      return read(c, assetRoot, 'creator-drafts', 4, (resource) => validArtId(sessionId) && artFilename(name)
+        && resource === sessionId + '/' + name && aiCreator.get(sessionId)?.draft_art_path === 'creator-drafts/' + resource);
     })
     .get('/:characterId/*', (c) => {
       const id = c.req.param('characterId');

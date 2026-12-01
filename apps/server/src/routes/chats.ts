@@ -1,4 +1,4 @@
-import { tokenCounter, catalogModel, enrichModel, idSchema, participantSettingsSchema, stateEnabled, stripStateBlock } from '@tavern/shared';
+import { batchDeleteIdsSchema, tokenCounter, catalogModel, enrichModel, idSchema, participantSettingsSchema, stateEnabled, stripStateBlock } from '@tavern/shared';
 import {
   branchCloneSchema, branchSwitchSchema, swipeSwitchSchema, chatCreateSchema, chatInputSchema, messageEditSchema, promptPreviewRequestSchema, streamRequestSchema,
 } from '@tavern/shared';
@@ -40,6 +40,9 @@ import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { ApiError, downloadName, parse, readJson, readObject, readUploadForm, requireFound } from './http.js';
+import { batchDelete } from './batch-delete.js';
+import { hasLorebookArt } from '../core/image-gen/world-art.js';
+import { clearDanglingVisualPaths } from '../core/image-gen/art-files.js';
 import { chatMemoryRoutes } from './chat-memory.js';
 import { publicChat, publicProvider, redactKey } from './providers.js';
 
@@ -105,6 +108,8 @@ function validateReferences(repos: Repositories, chat: Omit<Chat, 'id' | 'create
     throw new ApiError(400, 'INVALID_AMBIENCE_PATH', 'Audio is outside the allowed asset scope');
   }
   for (const [path, portrait] of [[visual.background_path, false], [visual.portrait_asset_path, true]] as const) {
+    const world = path && !portrait && /^lorebooks\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|gif)$/i.exec(path);
+    if (world && !isPlayer() && hasLorebookArt(repos.lorebooks.detail(world[1]), path!)) continue;
     if (path && !portrait && chatId && path.startsWith('illustrations/' + chatId + '/') && repos.chats.illustrations.hasAsset(chatId, path)) continue;
     if (path && (!safeAssetPath(path) || !mediaType(path)?.startsWith('image/')
       || (!path.startsWith(chat.character_id + '/') && (portrait || !/^backgrounds\/[^/]+$/.test(path))))) {
@@ -227,6 +232,19 @@ export function chatRoutes(
     return isPlayer() ? sanitizeDetailForPlayer(full, (message) => hide(chat, message), playerModelChoice(repos, chat.provider_id, chat.model_override)) : full;
   };
 
+  function deleteChat(id: string) {
+    const chat = get(id);
+    if (isPlayer()) requireFound(characters.get(chat.character_id)?.is_published ? chat : undefined, 'Chat');
+    requireIdle(active, id);
+    summaries.get(id)?.abort();
+    const assets = chats.illustrations.list(id).map(({ asset_path }) => asset_path);
+    transaction(db, () => {
+      requireFound(chats.remove(id) ? true : undefined, 'Chat');
+      clearDanglingVisualPaths(repos, assets);
+    });
+    removeIllustrationFiles(assetRoot, assets);
+  }
+
   return new Hono()
     .route('/', chatIllustrationRoutes(db, repos, adapters, fetcher, assetRoot))
     .route('/', chatVaultRoutes(db, repos, vault, adapters, focus))
@@ -246,6 +264,10 @@ export function chatRoutes(
     }))
     .get('/', (c) => c.json(chats.list(c.req.query('characterId')).filter((chat) => !isPlayer() || characters.get(chat.character_id)?.is_published)
       .map((chat) => isPlayer() ? sanitizeChatForPlayer(chat) : publicChat(chat, repos.providers))))
+    .post('/batch-delete', async (c) => {
+      const { ids } = parse(batchDeleteIdsSchema, await readJson(c));
+      return c.json(await batchDelete(ids, deleteChat));
+    })
     .post('/', async (c) => {
       const input = selectPlayerFields(await readObject(c), ['title', 'character_id', 'persona_id', 'provider_id', 'model_override',
         'greetingIndex', 'chat_mode', 'participant_ids']);
@@ -438,15 +460,7 @@ export function chatRoutes(
       return c.json(detail(requireFound(chats.update(id, fields), 'Chat')));
     })
     .delete('/:chatId', (c) => {
-      const id = c.req.param('chatId');
-      requireIdle(active, id);
-      summaries.get(id)?.abort();
-      const assets = chats.illustrations.list(id).map(({ asset_path }) => asset_path);
-      transaction(db, () => {
-        requireFound(chats.remove(id) ? true : undefined, 'Chat');
-        clearDeletedIllustrationBackgrounds(repos, assets);
-      });
-      removeIllustrationFiles(assetRoot, assets);
+      deleteChat(c.req.param('chatId'));
       return c.json({ ok: true });
     })
     .get('/:chatId/tree', (c) => {

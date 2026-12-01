@@ -1,20 +1,51 @@
 import { z } from 'zod';
-import { aiLoreEntrySchema, lorebookInputSchema, loreEntryInputSchema, loreTestRequestSchema } from '@tavern/shared';
+import { aiLoreEntrySchema, batchDeleteIdsSchema, lorebookInputSchema, loreEntryInputSchema, loreTestRequestSchema } from '@tavern/shared';
 import { Hono } from 'hono';
 import { exportSillyTavernLorebook, matchLorebooks, normalizeLorebook } from '../core/lorebook/index.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
+import { cloudScope } from '../core/cloud/scope.js';
+import { clearDanglingVisualPaths, removeLorebookArtFiles, removeLorebookDir } from '../core/image-gen/art-files.js';
+import { worldArtRoutes } from './world-art.js';
+import type { Fetch } from '../core/providers/adapter.js';
+import type { createAdapters } from '../core/providers/index.js';
+import { batchDelete } from './batch-delete.js';
 import { ApiError, downloadName, parse, readJson, readObject, readUpload, requireFound } from './http.js';
 
-export function lorebookRoutes(db: Database, { lorebooks, characters }: Repositories) {
+export function lorebookRoutes(db: Database, repos: Repositories, assetRoot: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch) {
+  const { lorebooks, characters, chats } = repos;
   const get = (id: string) => requireFound(lorebooks.detail(id), 'Lorebook');
   const getEntry = (bookId: string, entryId: string) => {
     const entry = lorebooks.entries.get(entryId);
     return requireFound(entry?.lorebook_id === bookId ? entry : undefined, 'Lorebook entry');
   };
 
+  const prefix = (id: string) => `lorebooks/${id}/`;
+  function deleteBook(id: string) {
+    transaction(db, () => {
+      requireFound(lorebooks.remove(id) ? true : undefined, 'Lorebook');
+      clearDanglingVisualPaths(repos, [prefix(id)]);
+      cloudScope.exit(() => {
+        for (const chat of chats.list()) if (chat.active_lorebook_ids.includes(id)) {
+          chats.update(chat.id, { active_lorebook_ids: chat.active_lorebook_ids.filter((key) => key !== id) });
+        }
+      });
+    });
+    removeLorebookDir(assetRoot, id);
+  }
+  function deleteEntry(id: string, entryId: string) {
+    const path = getEntry(id, entryId).image_path;
+    transaction(db, () => {
+      lorebooks.entries.remove(entryId);
+      lorebooks.update(id, {});
+      if (path) clearDanglingVisualPaths(repos, [path]);
+    });
+    if (path?.startsWith(prefix(id))) removeLorebookArtFiles(assetRoot, [path]);
+  }
+
   return new Hono()
+    .route('/', worldArtRoutes(db, repos, assetRoot, adapters, fetcher))
     .get('/', (c) => {
       const embedded = new Set(characters.list().map((card) => card.embedded_lorebook_id));
       return c.json(lorebooks.list().map((book) => ({
@@ -44,6 +75,22 @@ export function lorebookRoutes(db: Database, { lorebooks, characters }: Reposito
       });
       return c.json(created, 201);
     })
+    .post('/batch-delete', async (c) => {
+      const { ids } = parse(batchDeleteIdsSchema, await readJson(c));
+      return c.json(await batchDelete(ids, deleteBook));
+    })
+    .get('/:id/delete-impact', (c) => {
+      const id = c.req.param('id');
+      const { entries } = get(id);
+      const cards = characters.list();
+      return c.json({
+        bound_character_count: cards.filter((card) => characters.bindings(card.id).includes(id)).length,
+        embedded_character_name: cards.find((card) => card.embedded_lorebook_id === id)?.name ?? null,
+        referenced_background_chat_count: cloudScope.exit(() => chats.list()).filter(({ visual_config }) =>
+          visual_config.background_path?.startsWith(prefix(id))).length,
+        entry_count: entries.length,
+      });
+    })
     .get('/:id', (c) => c.json(get(c.req.param('id'))))
     .patch('/:id', async (c) => {
       const id = c.req.param('id');
@@ -52,7 +99,7 @@ export function lorebookRoutes(db: Database, { lorebooks, characters }: Reposito
       return c.json(get(id));
     })
     .delete('/:id', (c) => {
-      requireFound(lorebooks.remove(c.req.param('id')) ? true : undefined, 'Lorebook');
+      deleteBook(c.req.param('id'));
       return c.json({ ok: true });
     })
     .get('/:id/export', (c) => {
@@ -97,13 +144,15 @@ export function lorebookRoutes(db: Database, { lorebooks, characters }: Reposito
       });
       return c.json(updated);
     })
+    .post('/:id/entries/batch-delete', async (c) => {
+      const id = c.req.param('id');
+      const { ids } = parse(batchDeleteIdsSchema, await readJson(c));
+      get(id);
+      return c.json(await batchDelete(ids, (entryId) => deleteEntry(id, entryId)));
+    })
     .delete('/:id/entries/:entryId', (c) => {
       const { id, entryId } = c.req.param();
-      transaction(db, () => {
-        getEntry(id, entryId);
-        lorebooks.entries.remove(entryId);
-        lorebooks.update(id, {});
-      });
+      deleteEntry(id, entryId);
       return c.json({ ok: true });
     })
     .post('/:id/test', async (c) => {

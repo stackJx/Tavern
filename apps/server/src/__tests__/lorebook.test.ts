@@ -12,10 +12,10 @@ type EntryFields = Partial<Parameters<typeof loreEntryInputSchema.parse>[0]> & P
 function world(entries: Record<string, EntryFields>, options = {}, id = 'world'): LorebookWithEntries {
   return {
     ...lorebookInputSchema.parse({ name: id, ...options }),
-    id, created_at: date, updated_at: date,
+    id, created_at: date, updated_at: date, cover_path: null, assets: [],
     entries: Object.entries(entries).map(([name, fields]) => ({
       ...loreEntryInputSchema.parse({ name, ...fields }),
-      id: id + '/' + name, lorebook_id: id, created_at: date, updated_at: date,
+      id: id + '/' + name, lorebook_id: id, image_path: null, created_at: date, updated_at: date,
     })),
   };
 }

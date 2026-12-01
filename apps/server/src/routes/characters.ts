@@ -1,5 +1,4 @@
-import { aiLoreEntrySchema, loreEntryInputSchema, lorebookInputSchema } from '@tavern/shared';
-import { renameSync } from 'node:fs';
+import { aiLoreEntrySchema, batchDeleteCharactersSchema, loreEntryInputSchema, lorebookInputSchema } from '@tavern/shared';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { characterInputSchema, idSchema } from '@tavern/shared';
@@ -12,20 +11,24 @@ import { readAvatar, removeOwnedAvatar } from './avatar-files.js';
 import { exportEmbeddedLorebook, normalizeLorebook } from '../core/lorebook/normalize.js';
 import { normalizeRegex } from '../core/regex/normalize.js';
 import { isPlayer, sanitizeCharacterForPlayer } from '../core/shield/sanitize.js';
-import { removeIllustrationFiles } from '../core/image-gen/files.js';
-import { clearDeletedIllustrationBackgrounds } from './illustrations.js';
-import { memoryRepository } from '../db/repositories/memory.repo.js';
+import { clearDanglingVisualPaths } from '../core/image-gen/art-files.js';
+import { characterArtRoutes, detachedAvatar } from './character-art.js';
+import type { Fetch } from '../core/providers/adapter.js';
+import type { createAdapters } from '../core/providers/index.js';
+import { batchDelete } from './batch-delete.js';
+import type { characterManagement } from './character-management.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { localAsset } from './assets.js';
 import { publicChat } from './providers.js';
-import { ApiError, downloadName, parse, readObject, readUpload, requireFound } from './http.js';
+import { ApiError, downloadName, parse, readJson, readObject, readUpload, requireFound } from './http.js';
 
 const editable = characterInputSchema.omit({ spec: true, avatar_path: true, assets: true, embedded_lorebook_id: true });
 const bindingSchema = z.array(idSchema);
 
-export function characterRoutes(db: Database, repos: Repositories, assetRoot: string, beforeDelete: (id: string) => void) {
+export function characterRoutes(db: Database, repos: Repositories, assetRoot: string, management: ReturnType<typeof characterManagement>,
+  adapters: ReturnType<typeof createAdapters>, fetcher: Fetch) {
   const { characters, chats, lorebooks } = repos;
   const get = (id: string) => requireFound(characters.get(id), 'Character');
   const detail = (id: string) => {
@@ -46,6 +49,7 @@ export function characterRoutes(db: Database, repos: Repositories, assetRoot: st
   }
 
   return new Hono()
+    .route('/', characterArtRoutes(db, repos, assetRoot, adapters, fetcher, detail))
     .get('/', (c) => {
       const q = c.req.query('q')?.trim().toLowerCase();
       const tag = c.req.query('tag')?.trim().toLowerCase();
@@ -152,32 +156,13 @@ export function characterRoutes(db: Database, repos: Repositories, assetRoot: st
       });
       return c.json(character);
     })
+    .get('/:id/delete-impact', (c) => c.json(management.impact(c.req.param('id'))))
+    .post('/batch-delete', async (c) => {
+      const { ids, force, delete_embedded_lorebooks } = parse(batchDeleteCharactersSchema, await readJson(c));
+      return c.json(await batchDelete(ids, (id) => management.remove(id, force, delete_embedded_lorebooks)));
+    })
     .delete('/:id', async (c) => {
-      const id = c.req.param('id');
-      get(id);
-      beforeDelete(id);
-      const cgFiles = chats.list(id).flatMap((chat) => chats.illustrations.list(chat.id).map(({ asset_path }) => asset_path));
-      const directory = join(assetRoot, id);
-      const detached = join(assetRoot, `.deleted-${nanoid()}`);
-      let moved = false;
-      try {
-        renameSync(directory, detached);
-        moved = true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      try {
-        transaction(db, () => {
-          memoryRepository(db).clearCharacterIndex(id);
-          characters.remove(id);
-          clearDeletedIllustrationBackgrounds(repos, cgFiles);
-        });
-      } catch (error) {
-        if (moved) renameSync(detached, directory);
-        throw error;
-      }
-      removeIllustrationFiles(assetRoot, cgFiles);
-      if (moved) await rm(detached, { recursive: true, force: true });
+      await management.remove(c.req.param('id'), c.req.query('force') === 'true', c.req.query('deleteEmbeddedLorebook') === 'true');
       return c.json({ ok: true });
     })
     .post('/:id/avatar', async (c) => {
@@ -191,7 +176,11 @@ export function characterRoutes(db: Database, repos: Repositories, assetRoot: st
       try {
         await writeFile(target, bytes, { flag: 'wx', mode: 0o600 });
         previous = get(id);
-        requireFound(characters.update(id, { avatar_path: relative }), 'Character');
+        transaction(db, () => {
+          requireFound(characters.update(id, { avatar_path: relative }), 'Character');
+          const old = detachedAvatar(previous!, relative);
+          if (old) clearDanglingVisualPaths(repos, [old]);
+        });
       } catch (error) {
         await rm(target, { force: true });
         if (!characters.get(id)) await rm(dirname(target), { recursive: true, force: true });

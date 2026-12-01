@@ -151,6 +151,7 @@ h1, h2, h3, h4 { color: var(--text-primary); }
 .nav-item > span, .recent-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-area { border-top: 1px solid var(--border-subtle); padding-top: 9px; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .recent-list { min-height: 0; overflow: auto; padding: 2px; }
+.recent-row { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 4px; }
 .recent-item { font-weight: 500; }
 .recent-item svg { opacity: .75; width: 15px; }
 .sidebar-foot { border-top: 1px solid var(--border-subtle); padding: 6px 2px 0; }
@@ -745,3 +746,45 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
   .creator-save-status { flex-basis: 100%; }
   .creator-dialog > .overlay-footer > .button-primary { flex: 1; }
 }
+
+.management-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.management-heading .sidebar-label { padding-block: 2px; }
+.management-controls { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding: 4px; min-width: 0; background: var(--bg-surface); border-top: 1px solid var(--border-subtle); }
+.management-check { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 6px; cursor: pointer; }
+.management-check input { width: 18px; height: 18px; accent-color: var(--accent); cursor: inherit; }
+.management-check:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.management-record { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 4px; align-items: start; min-width: 0; }
+.management-record.managing, .recent-row.managing { grid-template-columns: 40px minmax(0, 1fr); }
+.management-record .record-button { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.character-card { position: relative; }
+.character-card-menu { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; }
+.character-card-menu .management-check { background: var(--bg-surface); }
+.entry-quick-actions { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; }
+.entry-row:has(.management-check) { display: grid; grid-template-columns: 40px minmax(0, 1fr); }
+.entry-row .entry-name { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .topbar .avatar { display: none; }
+  .topbar .model-menu-trigger { max-width: 76px; }
+}
+
+.art-dialog { width: min(890px, calc(100vw - 24px)); max-height: min(860px, 94dvh); }
+.art-workspace { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); align-items: start; min-width: 0; gap: 12px; }
+.art-workspace > * { min-width: 0; }
+.art-preview { display: grid; place-items: center; min-height: 220px; border-radius: 10px; border: 1px solid var(--border-subtle); overflow: hidden; background: var(--bg-canvas); }
+.art-preview img { display: block; max-width: 100%; max-height: 440px; object-fit: contain; }
+.art-placeholder { display: grid; justify-items: center; gap: 8px; padding: 16px; text-align: center; color: var(--text-secondary); font-size: 13px; }
+.art-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); min-width: 0; gap: 8px; }
+.art-card { min-width: 0; }
+.art-thumbnail.ui-button { width: 100%; height: auto; max-height: 280px; min-height: 40px; padding: 0; overflow: hidden; background: var(--bg-canvas); }
+.art-thumbnail img { display: block; width: 100%; max-height: 280px; object-fit: contain; }
+.art-thumbnail.art-cover img { aspect-ratio: 16/9; object-fit: cover; }
+.art-lightbox img { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
+.world-art-dialog { width: min(860px, calc(100vw - 24px)); }
+@media (max-width: 767px) {
+  .art-workspace { grid-template-columns: minmax(0, 1fr); }
+  .art-preview { min-height: 144px; }
+  .art-dialog > .overlay-footer { justify-content: flex-start; }
+  .art-dialog > .overlay-footer .button-primary { flex: 1; }
+}
+
+.character-delete-impact-list { max-height: min(320px, 42dvh); overflow-y: auto; overscroll-behavior: contain; }

@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { generateDraft } from '../core/ai-assist/index.js';
 import { generateImage, imageStyles, publicImageProvider } from '../core/image-gen/index.js';
+import { clearDanglingVisualPaths } from '../core/image-gen/art-files.js';
 import { removeIllustrationFiles, saveIllustration } from '../core/image-gen/files.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
@@ -55,13 +56,7 @@ export function imageProviderRoutes(repos: Repositories, fetcher: Fetch) {
 }
 
 export function clearDeletedIllustrationBackgrounds(repos: Repositories, paths: readonly string[]) {
-  if (!paths.length) return;
-  const removed = new Set(paths);
-  for (const chat of repos.chats.list()) {
-    if (chat.visual_config.background_path && removed.has(chat.visual_config.background_path)) {
-      repos.chats.update(chat.id, { visual_config: { ...chat.visual_config, background_path: null } });
-    }
-  }
+  clearDanglingVisualPaths(repos, paths);
 }
 
 export function chatIllustrationRoutes(

@@ -1,11 +1,14 @@
-import { BookOpen, BookOpenText, Cable, CircleUserRound, GalleryVerticalEnd, LogOut, Headphones, Image, Lamp, MessageCircle, MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Regex, Settings2, Shield } from 'lucide-react';
+import { BookOpen, BookOpenText, Cable, CircleUserRound, Ellipsis, GalleryVerticalEnd, LogOut, Headphones, Image, Lamp, MessageCircle, MessagesSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Regex, Settings2, Shield, Trash2 } from 'lucide-react';
+import type { Chat } from '@tavern/shared';
 import { accountApi } from '../../api/account';
 import { useAction } from '../../lib/actions';
 import { useAccount, usePlayer } from '../../stores/account.store';
 import { useCatalog } from '../../stores/catalog.store';
+import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
 import type { View } from '../../stores/ui.store';
-import { Badge, Button, Skeleton, Tooltip } from '../ui';
+import { BatchControls, SelectForBatch, useBatchSelection } from '../ui/BatchManagement';
+import { Badge, Button, DropdownMenu, Skeleton, Tooltip } from '../ui';
 
 export const navigation = [
   { view: 'chats', label: '对话', icon: MessagesSquare },
@@ -19,7 +22,13 @@ export const navigation = [
   { view: 'media', label: '生图与回忆检索', icon: Image },
 ] as const satisfies ReadonlyArray<{ view: View; label: string; icon: typeof BookOpen }>;
 
-export function Sidebar({ compact, mobile = false }: { compact?: boolean; mobile?: boolean }) {
+export function Sidebar({ compact, mobile = false, onDelete, onRename, onBatchDelete, batchResetVersion }: {
+  compact?: boolean; mobile?: boolean;
+  onDelete: (chat: Pick<Chat, 'id' | 'title'>) => void;
+  onRename: (chat: Pick<Chat, 'id' | 'title'>) => void;
+  onBatchDelete: (ids: string[]) => void;
+  batchResetVersion: number;
+}) {
   const { view, recordId, navigate, toggleCollapse, setNewChat, setLeft, setSystemSettings } = useUI();
   const player = usePlayer();
   const account = useAccount((state) => state.account);
@@ -30,6 +39,8 @@ export function Sidebar({ compact, mobile = false }: { compact?: boolean; mobile
   ] : navigation.slice(0, 2);
   const settings = navigation.slice(2);
   const chats = useCatalog((state) => state.chats);
+  const batch = useBatchSelection(chats?.map(({ id }) => id) ?? [], batchResetVersion);
+  const generating = useChat((state) => state.generation?.id);
 
   return <div className="sidebar-content">
     {!mobile && <div className="sidebar-brand">
@@ -53,14 +64,25 @@ export function Sidebar({ compact, mobile = false }: { compact?: boolean; mobile
       </Tooltip>)}
     </nav>
     <div className="recent-area">
-      <div className="sidebar-label">近期会话</div>
-      <div className="recent-list">
-        {!chats ? <Skeleton /> : chats.length ? chats.map((chat) => <Button key={chat.id} variant="ghost" className="recent-item"
-          aria-current={view === 'chats' && recordId === chat.id ? 'page' : undefined} title={chat.title}
-          onClick={() => navigate('chats', chat.id)}>
-          <MessageCircle aria-hidden="true" /><span>{chat.title}</span>
-        </Button>) : <p className="px-2 py-2 muted text-sm">暂无会话</p>}
+      <div className="management-heading">
+        <div className="sidebar-label">近期会话</div>
+        {!!chats?.length && <Button variant="ghost" size="sm" aria-pressed={batch.enabled} onClick={batch.toggle}>批量管理</Button>}
       </div>
+      <div className="recent-list">
+        {!chats ? <Skeleton /> : chats.length ? chats.map((chat) => <div key={chat.id} className={'recent-row' + (batch.enabled ? ' managing' : '')}>
+          {batch.enabled && <SelectForBatch label={chat.title} selected={batch.ids.includes(chat.id)} onChange={() => batch.select(chat.id)} />}
+          <Button variant="ghost" className="recent-item"
+            aria-current={view === 'chats' && recordId === chat.id ? 'page' : undefined} title={chat.title}
+            onClick={() => navigate('chats', chat.id)}>
+            <MessageCircle aria-hidden="true" /><span>{chat.title}</span>
+          </Button>
+          {!batch.enabled && <DropdownMenu trigger={<Button variant="ghost" size="icon" aria-label={`${chat.title}的会话操作`}><Ellipsis /></Button>} items={[
+            { label: '重命名会话', icon: <Pencil size={16} />, disabled: generating === chat.id, select: () => onRename(chat) },
+            { label: '删除会话', icon: <Trash2 size={16} />, disabled: generating === chat.id, danger: true, select: () => onDelete(chat) },
+          ]} />}
+        </div>) : <p className="px-2 py-2 muted text-sm">暂无会话</p>}
+      </div>
+      {!!chats?.length && <BatchControls selection={batch} onDelete={onBatchDelete} />}
     </div>
     {!player && <nav className="sidebar-settings sidebar-group" aria-label="工作台设置">
       <div className="sidebar-label">工作台设置</div>

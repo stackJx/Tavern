@@ -103,10 +103,11 @@ export function sanitizeDetailForPlayer(chat: ChatDetail, hide: (message: Messag
 }
 
 export function playerRouteAllowed(path: string, method: string) {
+  if (method === 'POST' && path === '/api/chats/batch-delete') return true;
   if (method === 'GET' && /^\/api\/(?:models\/available|characters(?:\/[^/]+)?|presets)$/.test(path)) return true;
   if (/^\/api\/personas(?:\/[^/]+(?:\/avatar)?)?$/.test(path)) return true;
   if (['GET', 'HEAD'].includes(method) && /^\/api\/assets\/(?:personas\/[^/]+\/.+|illustrations\/[^/]+\/[^/]+|[^/]+\/.+)$/.test(path)
-    && !/^\/api\/assets\/(?:backgrounds|ambience)\//.test(path)) return true;
+    && !/^\/api\/assets\/(?:backgrounds|ambience|lorebooks|creator-drafts)\//.test(path)) return true;
   if (/^\/api\/chats(?:\/[^/]+)?$/.test(path) && path !== '/api/chats/import') return true;
   return /^\/api\/chats\/[^/]+\/(?:tree|branches\/(?:switch|clone)|messages\/(?:stream|abort|[^/]+(?:\/swipe|\/swipes\/\d+)?)|illustrations\/[^/]+)$/.test(path);
 }

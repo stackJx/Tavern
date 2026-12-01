@@ -6,6 +6,7 @@ import type { ChatPatch } from '../api/chats';
 import { ApiError } from '../api/client';
 import { reportError } from '../lib/actions';
 import { useAccount } from './account.store';
+import { useUI } from './ui.store';
 import { useCatalog } from './catalog.store';
 
 interface Generation { id: string; controller: AbortController; assistantId?: string; }
@@ -22,6 +23,8 @@ interface ChatState {
   swipe: (id: string, messageId: string, index: number, remove?: boolean) => Promise<void>;
   setDraft: (id: string, content: string) => void;
   load: (id: string) => Promise<void>;
+  batchRemove: (ids: string[]) => ReturnType<typeof chatsApi.batchDelete>;
+  remove: (id: string) => Promise<void>;
   setDetail: (chat: ChatDetail) => void;
   patch: (id: string, patch: ChatPatch) => Promise<void>;
   edit: (id: string, message: string, patch: { content: string } | { greetingIndex: number }) => Promise<void>;
@@ -39,6 +42,18 @@ function runningMessage(id: string, role: Message['role'], detail: ChatDetail, c
 }
 
 let loadSequence = 0;
+function forgetChats(ids: string[]) {
+  if (!ids.length) return;
+  const removed = new Set(ids);
+  useChat.setState(({ drafts }) => ({ drafts: Object.fromEntries(Object.entries(drafts).filter(([id]) => !removed.has(id))) }));
+  const catalog = useCatalog.getState();
+  const chats = catalog.chats?.filter(({ id }) => !removed.has(id));
+  useCatalog.setState({ chats });
+  void catalog.refresh('chats');
+  const current = useUI.getState();
+  if (current.view === 'chats' && removed.has(current.recordId)) current.navigate('chats', chats?.[0]?.id, true);
+}
+
 export const useChat = create<ChatState>((set, get) => ({
   id: '', loading: false, drafts: {}, compacting: new Set(),
   setDraft: (id, content) => set(({ drafts }) => ({ drafts: { ...drafts, [id]: content } })),
@@ -56,6 +71,15 @@ export const useChat = create<ChatState>((set, get) => ({
         reportError(error);
       }
     }
+  },
+  async remove(id) {
+    await chatsApi.remove(id);
+    forgetChats([id]);
+  },
+  async batchRemove(ids) {
+    const result = await chatsApi.batchDelete(ids);
+    forgetChats(result.deleted_ids);
+    return result;
   },
   setDetail(detail) {
     loadSequence++;

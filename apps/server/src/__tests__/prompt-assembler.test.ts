@@ -41,10 +41,10 @@ test('resolves supported macros, casing and random with stable context', () => {
 
 test('orders fixed blocks, filters blanks and inserts three kinds of depth entries', () => {
   const lorebook: LorebookWithEntries = {
-    id: 'book', ...times, ...lorebookInputSchema.parse({ name: 'Sky' }),
+    id: 'book', cover_path: null, assets: [], ...times, ...lorebookInputSchema.parse({ name: 'Sky' }),
     entries: [
-      { id: 'lore1', lorebook_id: 'book', ...times, ...loreEntryInputSchema.parse({ keys: ['moon'], content: 'Lore for {{user}}', position: 'at_depth', depth: 1, role: 'assistant' }) },
-      { id: 'lore2', lorebook_id: 'book', ...times, ...loreEntryInputSchema.parse({ constant: true, content: 'Top lore', position: 'top' }) },
+      { id: 'lore1', lorebook_id: 'book', image_path: null, ...times, ...loreEntryInputSchema.parse({ keys: ['moon'], content: 'Lore for {{user}}', position: 'at_depth', depth: 1, role: 'assistant' }) },
+      { id: 'lore2', lorebook_id: 'book', image_path: null, ...times, ...loreEntryInputSchema.parse({ constant: true, content: 'Top lore', position: 'top' }) },
     ],
   };
   const blocks: PromptBlock[] = [

@@ -1,18 +1,23 @@
-import { GitBranch, Menu, Moon, PanelRight, Sun, Theater } from 'lucide-react';
+import { Ellipsis, GitBranch, Menu, Moon, PanelRight, Pencil, Sun, Theater, Trash2 } from 'lucide-react';
+import type { Chat } from '@tavern/shared';
 import { lazy, Suspense, useState } from 'react';
 import { useAction } from '../../lib/actions';
+import { useMedia } from '../../lib/use-media';
 import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
 import { Avatar } from '../Avatar';
-import { Button, Tooltip } from '../ui';
+import { Button, DropdownMenu, Tooltip } from '../ui';
 import { ChatModelMenu } from './ChatModelMenu';
 import { navigation } from './Sidebar';
 
 const BranchTreeDrawer = lazy(() => import('../chat/BranchTreeDrawer'));
 
-export function TopBar({ desktop }: { desktop: boolean }) {
+export function TopBar({ desktop, onRename, onDelete }: {
+  desktop: boolean; onRename: (chat: Pick<Chat, 'id' | 'title'>) => void; onDelete: (chat: Pick<Chat, 'id' | 'title'>) => void;
+}) {
   const state = useUI();
+  const mobile = useMedia('(max-width: 767px)');
   const player = usePlayer();
   const [treeChat, setTreeChat] = useState('');
   const detail = useChat((chat) => chat.detail);
@@ -30,6 +35,10 @@ export function TopBar({ desktop }: { desktop: boolean }) {
       {chat && <ChatModelMenu chat={chat} />}
     </div>
     <div className="topbar-controls">
+      {chat && mobile && <DropdownMenu trigger={<Button size="icon" variant="ghost" aria-label="管理当前会话"><Ellipsis /></Button>} items={[
+        { label: '重命名会话', icon: <Pencil size={16} />, disabled: generation?.id === chat.id, select: () => onRename(chat) },
+        { label: '删除当前会话', icon: <Trash2 size={16} />, disabled: generation?.id === chat.id, danger: true, select: () => onDelete(chat) },
+      ]} />}
       {chat?.has_branches && <Tooltip label="分支图">
         <Button size="icon" variant="ghost" aria-label="分支图" onClick={() => setTreeChat(chat.id)}><GitBranch /></Button>
       </Tooltip>}

@@ -1,11 +1,15 @@
 import { creatorCharacterDraftSchema, creatorLorebookDraftSchema } from '@tavern/shared';
 import type { AiCreatorSession, CreatorCharacterDraft, CreatorDraft, CreatorLockableField, CreatorLoreEntry } from '@tavern/shared';
-import { LockKeyhole, LockKeyholeOpen, Plus, Trash2 } from 'lucide-react';
-import { useId } from 'react';
+import { ImagePlus, LockKeyhole, LockKeyholeOpen, Plus, Trash2 } from 'lucide-react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
+import { aiCreatorApi } from '../../api/ai-creator';
+import { useAction } from '../../lib/actions';
+import ArtGeneratorModal from '../illustrations/ArtGeneratorModal';
+import { ArtLightbox, ArtThumbnail } from '../illustrations/ArtPreview';
 import { optionsFrom, positionLabels } from '../../lib/options';
 import { Field } from '../Field';
-import { Badge, Button, Collapsible, Input, Select, Switch, TagInput, Textarea } from '../ui';
+import { Badge, Button, Collapsible, ConfirmDialog, Input, Select, Switch, TagInput, Textarea } from '../ui';
 
 export const fieldLabels: Record<CreatorLockableField, string> = {
   name: '角色名称', description: '角色描述', personality: '性格', scenario: '故事背景', first_mes: '开场白',
@@ -42,10 +46,17 @@ export function draftValid(session: AiCreatorSession) {
     : creatorCharacterDraftSchema.safeParse(session.current_draft).success;
 }
 
-export function CreatorDraftPanel({ session, busy, highlighted, onEdit, onLock }: {
+export function CreatorDraftPanel({ session, busy, highlighted, onEdit, onLock, prepareArt, onArtUpdated }: {
   session: AiCreatorSession; busy: boolean; highlighted: CreatorLockableField[];
+  prepareArt: () => Promise<void>; onArtUpdated: (session: AiCreatorSession) => void;
   onEdit: (draft: CreatorDraft, field: CreatorLockableField) => void; onLock: (field: CreatorLockableField) => void;
 }) {
+  const [drawing, setDrawing] = useState(false);
+  const [viewing, setViewing] = useState(false);
+  const [deletingArt, setDeletingArt] = useState(false);
+  const action = useAction();
+  const art = session.draft_art_path;
+  const artTitle = session.kind === 'character' ? '角色草稿配图' : '世界草稿封面';
   const character = session.kind === 'character' ? session.current_draft : undefined;
   const entries = session.kind === 'character' ? session.current_draft.lore_entries : session.current_draft.entries;
   const visibleLore = session.kind === 'lorebook' || session.with_lorebook || entries.length > 0;
@@ -63,6 +74,23 @@ export function CreatorDraftPanel({ session, busy, highlighted, onEdit, onLock }
       highlighted={highlighted.includes(name)} toggle={() => onLock(name)}>{render}</DraftField>;
   return <fieldset disabled={busy} className="creator-editor">
     <legend className="sr-only">编辑实时草案</legend>
+    <section className="panel stack">
+      {art && <ArtThumbnail path={art} title={artTitle} cover={session.kind === 'lorebook'} onView={() => setViewing(true)} />}
+      <div className="toolbar">
+        <Button variant="ghost" loading={action.busy} onClick={() => void action.run(async () => {
+          await prepareArt();
+          setDrawing(true);
+        })}><ImagePlus />{art ? '重绘配图' : 'AI 生成配图'}</Button>
+        {art && <Button variant="ghost" size="icon" aria-label="移除草稿配图" onClick={() => setDeletingArt(true)}><Trash2 /></Button>}
+      </div>
+      {art && <p className="muted text-sm">应用草稿时，此配图将随角色或世界书保存。</p>}
+    </section>
+    {drawing && <ArtGeneratorModal mode="creator" session={session} onGenerated={onArtUpdated} close={() => setDrawing(false)} />}
+    <ArtLightbox image={art && viewing ? { path: art, title: artTitle } : undefined} close={() => setViewing(false)} />
+    <ConfirmDialog confirm={deletingArt ? {
+      title: '移除草稿配图？', description: '当前草稿配图将被删除。已应用到角色或世界书的图片会保留。',
+      action: async () => onArtUpdated(await aiCreatorApi.deleteArt(session.id)),
+    } : undefined} onClose={() => setDeletingArt(false)} />
     {character && <>
       {textFields.map(([name, maxLength, rows]) => field(name, (id) => rows === 1
         ? <Input id={id} value={character[name]} maxLength={maxLength} onChange={(event) => edit({ [name]: event.target.value }, name)} />
