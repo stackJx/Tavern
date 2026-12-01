@@ -1,8 +1,9 @@
 import { create } from 'zustand';
+import { addBreadcrumb } from '../lib/diagnostics';
 
-export type View = 'chats' | 'characters' | 'lorebooks' | 'presets' | 'personas' | 'providers' | 'regex' | 'tts' | 'media' | 'admin';
-const views: readonly View[] = ['chats', 'characters', 'lorebooks', 'presets', 'personas', 'providers', 'regex', 'tts', 'media', 'admin'];
-const paths: Record<View, string> = { chats: '/', characters: '/characters', lorebooks: '/lorebooks', presets: '/presets', personas: '/personas', providers: '/providers', regex: '/regex', tts: '/tts', media: '/media', admin: '/admin' };
+export type View = 'chats' | 'characters' | 'lorebooks' | 'presets' | 'personas' | 'providers' | 'regex' | 'tts' | 'media' | 'diagnostics' | 'admin';
+const views: readonly View[] = ['chats', 'characters', 'lorebooks', 'presets', 'personas', 'providers', 'regex', 'tts', 'media', 'diagnostics', 'admin'];
+const paths: Record<View, string> = { chats: '/', characters: '/characters', lorebooks: '/lorebooks', presets: '/presets', personas: '/personas', providers: '/providers', regex: '/regex', tts: '/tts', media: '/media', diagnostics: '/diagnostics', admin: '/admin' };
 function readRoute() {
   const [view, ...rest] = location.pathname.split('/').filter(Boolean);
   return { view: views.find((entry) => entry === view) ?? 'chats' as View, recordId: rest[0] ?? '' };
@@ -47,6 +48,7 @@ export const useUI = create<UIState>((set) => ({
       if (replace) history.replaceState(null, '', path);
       else history.pushState(null, '', path);
     }
+    addBreadcrumb({ type: 'nav', label: '切换到 ' + view, detail: recordId ? 'record' : '' });
     set({ view, recordId, leftOpen: false, contextMobile: false, inspector: false, memoryFocus: 0 });
   },
   toggleTheme: () => set(({ theme }) => {

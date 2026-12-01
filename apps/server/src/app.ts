@@ -3,6 +3,7 @@ import { extname, join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { getCookie } from 'hono/cookie';
 import { Hono } from 'hono';
+import { nanoid } from 'nanoid';
 import type { ActiveSummaries } from './core/memory/index.js';
 import { loadAuth, sessionCookie, verifySession } from './core/auth/index.js';
 import { initializeCloud } from './core/cloud/accounts.js';
@@ -13,6 +14,9 @@ import { playerModels, playerRouteAllowed } from './core/shield/sanitize.js';
 import { cloudScope } from './core/cloud/scope.js';
 import { externalOrigin, requestIp } from './core/proxy.js';
 import { backgroundWork } from './core/background-work.js';
+import { getRequestId, requestContext } from './core/diagnostics/context.js';
+import { createDiagnostics } from './core/diagnostics/index.js';
+import { normalizeRoute } from './core/diagnostics/redact.js';
 import { createVault } from './core/vault/index.js';
 import { embeddingRoutes, vaultRoutes } from './routes/vault.js';
 import { createAdapters } from './core/providers/index.js';
@@ -40,6 +44,7 @@ import { regexRoutes } from './routes/regex.js';
 import { presetRoutes } from './routes/presets.js';
 import { healthRoutes } from './routes/health.js';
 import { lorebookRoutes } from './routes/lorebooks.js';
+import { diagnosticsRoutes } from './routes/diagnostics.js';
 import { ApiError } from './routes/http.js';
 
 export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: Fetch, webRoot?: string, config = readEnv()) {
@@ -48,7 +53,22 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   db = live.connection;
   let apiRequests = 0;
   let quiescing = false;
-  const background = backgroundWork();
+  const requestIds = new WeakMap<Request, string>();
+  const diagnostics = createDiagnostics(db, dataDir, {
+    retentionDays: config.diagnosticsRetentionDays,
+    slowMs: config.diagnosticsSlowMs,
+    mode: config.mode,
+  });
+  const background = backgroundWork((error, name) => {
+    diagnostics.recordEvent({
+      level: 'error',
+      source: 'server_background',
+      code: 'BACKGROUND_TASK_FAILED',
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? (error.stack ?? null) : null,
+      context: { task: name ?? 'background' },
+    });
+  });
   const repos = createRepositories(db);
   const assetRoot = join(dataDir, 'assets');
   const active: ActiveGenerations = new Map();
@@ -60,63 +80,93 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   const session = cloud && cloudSession(cloud, config);
   const quota = cloud && createQuota(cloud);
   app.use('/api/*', async (c, next) => {
-    if (quiescing) throw new ApiError(409, 'RESTORE_BUSY', 'Backup restore is preparing to switch databases');
-    apiRequests++;
-    try {
-      const path = c.req.path;
-      const origin = c.req.header('origin');
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && origin && origin !== externalOrigin(c, config.trustProxy)) {
-        throw new ApiError(403, 'INVALID_ORIGIN', 'This request must come from the Tavern interface');
-      }
-      if (cloud && session) {
-        c.header('Cache-Control', 'no-store');
+    const requestId = nanoid(12);
+    requestIds.set(c.req.raw, requestId);
+    c.header('X-Request-Id', requestId);
+    const startedAt = performance.now();
+    return requestContext.run({ requestId }, async () => {
+      if (quiescing) throw new ApiError(409, 'RESTORE_BUSY', 'Backup restore is preparing to switch databases');
+      apiRequests++;
+      let caughtError: unknown;
+      try {
+        const path = c.req.path;
+        const origin = c.req.header('origin');
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && origin && origin !== externalOrigin(c, config.trustProxy)) {
+          throw new ApiError(403, 'INVALID_ORIGIN', 'This request must come from the Tavern interface');
+        }
+        if (cloud && session) {
+          c.header('Cache-Control', 'no-store');
+          if ((c.req.method === 'GET' && path === '/api/health') || path.startsWith('/api/auth/')) {
+            await next();
+            return;
+          }
+          const user = session.read(c);
+          if (!user) throw new ApiError(401, 'AUTH_REQUIRED', 'Sign in to continue');
+          if (user.status === 'disabled') throw new ApiError(403, 'ACCOUNT_DISABLED', 'This account is disabled');
+          const ip = requestIp(c, config.trustProxy);
+          const chatMatch = ['/api/chats/import', '/api/chats/batch-delete'].includes(path) ? null
+            : /^\/api\/(?:chats|assets\/illustrations)\/([^/]+)/.exec(path);
+          const personaMatch = /^\/api\/(?:personas|assets\/personas)\/([^/]+)/.exec(path);
+          return await cloudScope.run({ user, ip }, async () => {
+            const scopeId = (match: RegExpExecArray) => {
+              try { return decodeURIComponent(match[1]); } catch { return ''; }
+            };
+            const requested = chatMatch ? repos.chats.get(scopeId(chatMatch)) : undefined;
+            if ((chatMatch && (!requested || (user.role === 'player' && !repos.characters.get(requested.character_id)?.is_published)))
+              || (personaMatch && !repos.personas.get(scopeId(personaMatch)))) {
+              audit(cloud, 'unauthorized_access', ip, user.id, undefined, { resource: chatMatch ? 'chat' : 'persona' });
+              throw new ApiError(404, 'NOT_FOUND', 'Resource not found');
+            }
+            if (user.role === 'player') {
+              if (!playerRouteAllowed(path, c.req.method)) throw new ApiError(403, 'FORBIDDEN', 'Administrator access required');
+              if (path === '/api/presets') return c.json(repos.presets.list().map(({ id, name, description, is_default }) => ({ id, name, description, is_default })));
+            }
+            await next();
+            c.res.headers.set('Cache-Control', 'no-store');
+          });
+        }
         if ((c.req.method === 'GET' && path === '/api/health') || path.startsWith('/api/auth/')) {
           await next();
           return;
         }
-        const user = session.read(c);
-        if (!user) throw new ApiError(401, 'AUTH_REQUIRED', 'Sign in to continue');
-        if (user.status === 'disabled') throw new ApiError(403, 'ACCOUNT_DISABLED', 'This account is disabled');
-        const ip = requestIp(c, config.trustProxy);
-        const chatMatch = ['/api/chats/import', '/api/chats/batch-delete'].includes(path) ? null
-          : /^\/api\/(?:chats|assets\/illustrations)\/([^/]+)/.exec(path);
-        const personaMatch = /^\/api\/(?:personas|assets\/personas)\/([^/]+)/.exec(path);
-        return await cloudScope.run({ user, ip }, async () => {
-          const scopeId = (match: RegExpExecArray) => {
-            try { return decodeURIComponent(match[1]); } catch { return ''; }
-          };
-          const requested = chatMatch ? repos.chats.get(scopeId(chatMatch)) : undefined;
-          if ((chatMatch && (!requested || (user.role === 'player' && !repos.characters.get(requested.character_id)?.is_published)))
-            || (personaMatch && !repos.personas.get(scopeId(personaMatch)))) {
-            audit(cloud, 'unauthorized_access', ip, user.id, undefined, { resource: chatMatch ? 'chat' : 'persona' });
-            throw new ApiError(404, 'NOT_FOUND', 'Resource not found');
-          }
-          if (user.role === 'player') {
-            if (!playerRouteAllowed(path, c.req.method)) throw new ApiError(403, 'FORBIDDEN', 'Administrator access required');
-            if (path === '/api/presets') return c.json(repos.presets.list().map(({ id, name, description, is_default }) => ({ id, name, description, is_default })));
-          }
-          await next();
-          c.res.headers.set('Cache-Control', 'no-store');
-        });
-      }
-      if ((c.req.method === 'GET' && path === '/api/health') || path.startsWith('/api/auth/')) {
+        const lock = loadAuth(db);
+        if (lock?.enabled && !verifySession(lock, getCookie(c, sessionCookie))) {
+          return c.json({ error: { code: 'AUTH_REQUIRED', message: 'Access passcode required' } }, 401, { 'Cache-Control': 'no-store' });
+        }
         await next();
-        return;
+        if (lock?.enabled) c.res.headers.set('Cache-Control', 'no-store');
+      } catch (error) {
+        caughtError = error;
+        throw error;
+      } finally {
+        apiRequests--;
+        const path = c.req.path;
+        const isSseStream = path.endsWith('/messages/stream') || path.endsWith('/turn/stream');
+        if (path !== '/api/health' && path !== '/api/diagnostics' && !path.startsWith('/api/diagnostics/') && !isSseStream) {
+          const statusCode = caughtError instanceof ApiError
+            ? caughtError.status
+            : caughtError !== undefined
+              ? 500
+              : (c.res?.status ?? 500);
+          diagnostics.recordMetric({
+            kind: 'api_request',
+            name: `${c.req.method} ${normalizeRoute(path)}`,
+            request_id: requestId,
+            status_code: statusCode,
+            ok: statusCode < 400,
+            duration_ms: Math.round(performance.now() - startedAt),
+          });
+        }
       }
-      const lock = loadAuth(db);
-      if (lock?.enabled && !verifySession(lock, getCookie(c, sessionCookie))) {
-        return c.json({ error: { code: 'AUTH_REQUIRED', message: 'Access passcode required' } }, 401, { 'Cache-Control': 'no-store' });
-      }
-      await next();
-      if (lock?.enabled) c.res.headers.set('Cache-Control', 'no-store');
-    } finally { apiRequests--; }
+    });
   });
-  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot));
+  app.route('/api/diagnostics', diagnosticsRoutes(diagnostics, config.trustProxy));
+  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot, diagnostics));
   app.route('/api/ai-assist', aiAssistRoutes(repos, adapters));
   app.route('/api/vault', vaultRoutes(repos, vault));
   app.route('/api/settings/embedding', embeddingRoutes(vault));
-  app.route('/api/image-providers', imageProviderRoutes(repos, fetcher ?? fetch));
-  app.route('/api/tts', ttsRoutes(repos, join(dataDir, 'cache', 'tts'), fetcher));
+  app.route('/api/image-providers', imageProviderRoutes(repos, fetcher ?? fetch, diagnostics));
+  app.route('/api/tts', ttsRoutes(repos, join(dataDir, 'cache', 'tts'), fetcher, diagnostics));
   if (cloud && session && quota) {
     app.route('/api/auth', cloudAuthRoutes(cloud, session, quota, config.trustProxy));
     app.route('/api/admin', adminRoutes(cloud, quota));
@@ -130,7 +180,12 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       throw new ApiError(409, 'RESTORE_BUSY', 'Wait for active requests and generation before restoring a backup');
     }
     quiescing = true;
-    const release = () => { quiescing = false; background.resume(); };
+    diagnostics.setQuiescing(true);
+    const release = () => {
+      quiescing = false;
+      diagnostics.setQuiescing(false);
+      background.resume();
+    };
     vault.clearQueue();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -142,13 +197,13 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     finally { clearTimeout(timer); }
   }));
   app.route('/api/health', healthRoutes(() => { one(db, 'SELECT 1'); }));
-  app.route('/api/characters', characterRoutes(db, repos, assetRoot, characterManagement(db, repos, assetRoot, active, summaries), adapters, fetcher ?? fetch));
-  app.route('/api/lorebooks', lorebookRoutes(db, repos, assetRoot, adapters, fetcher ?? fetch));
+  app.route('/api/characters', characterRoutes(db, repos, assetRoot, characterManagement(db, repos, assetRoot, active, summaries), adapters, fetcher ?? fetch, diagnostics));
+  app.route('/api/lorebooks', lorebookRoutes(db, repos, assetRoot, adapters, fetcher ?? fetch, diagnostics));
   app.route('/api/presets', presetRoutes(db, repos));
   app.route('/api/personas', personaRoutes(db, repos, assetRoot));
-  app.route('/api/providers', providerRoutes(db, repos, adapters));
+  app.route('/api/providers', providerRoutes(db, repos, adapters, diagnostics));
   app.route('/api/regex', regexRoutes(db, repos));
-  app.route('/api/chats', chatRoutes(db, repos, adapters, active, summaries, vault, fetcher ?? fetch, assetRoot, background, quota, cloud));
+  app.route('/api/chats', chatRoutes(db, repos, adapters, active, summaries, vault, fetcher ?? fetch, assetRoot, background, quota, cloud, diagnostics));
   app.route('/api/assets', assetRoutes(repos, assetRoot));
   if (webRoot && existsSync(join(webRoot, 'index.html'))) {
     const serveFile = serveStatic({ root: webRoot });
@@ -172,10 +227,48 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   }
   app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'Route not found' } }, 404));
   app.onError((error, c) => {
+    const requestId = requestIds.get(c.req.raw) ?? getRequestId() ?? nanoid(12);
+    c.header('X-Request-Id', requestId);
+    const path = c.req.path;
+    const user = cloudScope.getStore()?.user;
+    const userId = user?.id ?? null;
+    const userRole = user?.role ?? (config.mode === 'cloud' ? 'anonymous' : 'local');
     if (error instanceof ApiError) {
-      return c.json({ error: { code: error.code, message: error.message, details: error.details } }, error.status);
+      const isDiagnosticsClientError = path.startsWith('/api/diagnostics') && error.status >= 400 && error.status < 500;
+      if (!isDiagnosticsClientError && (error.status >= 500 || (error.status >= 400 && error.status !== 401))) {
+        diagnostics.recordEvent({
+          level: error.status >= 500 ? 'error' : 'warn',
+          source: 'server_http',
+          request_id: requestId,
+          code: error.code,
+          message: error.message,
+          stack: error.status >= 500 ? (error.stack ?? null) : null,
+          route: path,
+          method: c.req.method,
+          status_code: error.status,
+          user_id: userId,
+          user_role: userRole,
+        });
+      }
+      return c.json({ error: { code: error.code, message: error.message, details: error.details, requestId } }, error.status, { 'X-Request-Id': requestId });
     }
-    return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } }, 500);
+    diagnostics.recordEvent({
+      level: 'error',
+      source: 'server_http',
+      request_id: requestId,
+      code: 'INTERNAL_ERROR',
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? (error.stack ?? null) : null,
+      route: path,
+      method: c.req.method,
+      status_code: 500,
+      user_id: userId,
+      user_role: userRole,
+    });
+    return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error', requestId } }, 500, { 'X-Request-Id': requestId });
   });
-  return Object.assign(app, { closeDatabase: () => { vault.clearQueue(); void background.pause(); live.current().close(); } });
+  return Object.assign(app, {
+    diagnostics,
+    closeDatabase: () => { vault.clearQueue(); void background.pause(); live.current().close(); },
+  });
 }

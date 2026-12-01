@@ -10,10 +10,11 @@ import { clearDanglingVisualPaths, removeLorebookArtFiles, removeLorebookDir } f
 import { worldArtRoutes } from './world-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { batchDelete } from './batch-delete.js';
 import { ApiError, downloadName, parse, readJson, readObject, readUpload, requireFound } from './http.js';
 
-export function lorebookRoutes(db: Database, repos: Repositories, assetRoot: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch) {
+export function lorebookRoutes(db: Database, repos: Repositories, assetRoot: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const { lorebooks, characters, chats } = repos;
   const get = (id: string) => requireFound(lorebooks.detail(id), 'Lorebook');
   const getEntry = (bookId: string, entryId: string) => {
@@ -45,7 +46,7 @@ export function lorebookRoutes(db: Database, repos: Repositories, assetRoot: str
   }
 
   return new Hono()
-    .route('/', worldArtRoutes(db, repos, assetRoot, adapters, fetcher))
+    .route('/', worldArtRoutes(db, repos, assetRoot, adapters, fetcher, diagnostics))
     .get('/', (c) => {
       const embedded = new Set(characters.list().map((card) => card.embedded_lorebook_id));
       return c.json(lorebooks.list().map((book) => ({

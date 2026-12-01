@@ -7,6 +7,7 @@ import { clearDanglingVisualPaths, removeCharacterRelativeAsset, saveCharacterAr
 import { buildCharacterArtPrompt, redactArtText } from '../core/image-gen/character-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
@@ -26,7 +27,7 @@ function charAssetPath(id: string, uri: string) {
 }
 
 export function characterArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>,
-  fetcher: Fetch, detail: (id: string) => Character) {
+  fetcher: Fetch, detail: (id: string) => Character, diagnostics?: DiagnosticsService) {
   const { characters } = repos;
   const get = (id: string) => requireFound(characters.get(id), 'Character');
   const validate = (target: CharacterArtTarget, name?: string) => {
@@ -50,7 +51,8 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
       const card = get(id);
       const { target, style, aspect_ratio, set_as_avatar } = input;
       const image = await renderArt(repos, fetcher, input, aspect_ratio, c.req.raw.signal,
-        (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, { target, style, expression_name: input.expression_name }));
+        (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, { target, style, expression_name: input.expression_name }),
+        diagnostics);
       const latest = get(id);
       const name = input.expression_name ? redactArtText(repos, input.expression_name) : target;
       const asset_path = saveCharacterArtFile(root, id, target, image.ext, image.bytes, name);

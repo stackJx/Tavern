@@ -452,7 +452,51 @@ ALTER TABLE lorebook_entries ADD COLUMN image_path TEXT;
 ALTER TABLE ai_creator_sessions ADD COLUMN draft_art_path TEXT;
 `;
 
-export const schemaVersion = 10;
+const diagnosticsSql = `
+CREATE TABLE IF NOT EXISTS diagnostic_events (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  level TEXT NOT NULL,
+  source TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  request_id TEXT,
+  code TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL,
+  stack TEXT,
+  route TEXT,
+  method TEXT,
+  status_code INTEGER,
+  duration_ms INTEGER,
+  user_id TEXT,
+  user_role TEXT NOT NULL DEFAULT 'local',
+  client_meta_json TEXT NOT NULL DEFAULT '{}',
+  breadcrumbs_json TEXT NOT NULL DEFAULT '[]',
+  context_json TEXT NOT NULL DEFAULT '{}',
+  resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_events_created_at ON diagnostic_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_events_fingerprint ON diagnostic_events(fingerprint, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_events_request_id ON diagnostic_events(request_id);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_events_resolved_level ON diagnostic_events(resolved, level, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS telemetry_metrics (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  request_id TEXT,
+  status_code INTEGER,
+  ok INTEGER NOT NULL DEFAULT 1,
+  duration_ms INTEGER NOT NULL,
+  ttfb_ms INTEGER,
+  error_code TEXT,
+  meta_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_metrics_created_at ON telemetry_metrics(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_telemetry_metrics_kind_name ON telemetry_metrics(kind, name, created_at DESC);
+`;
+
+export const schemaVersion = 11;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -496,6 +540,10 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 10)) {
       db.exec(managementAndArtSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 10, 'management_and_world_character_art', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 11)) {
+      db.exec(diagnosticsSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 11, 'diagnostics_and_telemetry', new Date().toISOString());
     }
   });
 }

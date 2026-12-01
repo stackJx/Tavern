@@ -21,3 +21,4 @@ export * from './schemas/vault.js';
 export * from './schemas/illustration.js';
 export * from './schemas/cloud.js';
 export * from './schemas/art.js';
+export * from './schemas/diagnostics.js';

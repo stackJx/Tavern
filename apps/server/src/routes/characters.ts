@@ -15,6 +15,7 @@ import { clearDanglingVisualPaths } from '../core/image-gen/art-files.js';
 import { characterArtRoutes, detachedAvatar } from './character-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { batchDelete } from './batch-delete.js';
 import type { characterManagement } from './character-management.js';
 import { transaction } from '../db/connection.js';
@@ -28,7 +29,7 @@ const editable = characterInputSchema.omit({ spec: true, avatar_path: true, asse
 const bindingSchema = z.array(idSchema);
 
 export function characterRoutes(db: Database, repos: Repositories, assetRoot: string, management: ReturnType<typeof characterManagement>,
-  adapters: ReturnType<typeof createAdapters>, fetcher: Fetch) {
+  adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const { characters, chats, lorebooks } = repos;
   const get = (id: string) => requireFound(characters.get(id), 'Character');
   const detail = (id: string) => {
@@ -49,7 +50,7 @@ export function characterRoutes(db: Database, repos: Repositories, assetRoot: st
   }
 
   return new Hono()
-    .route('/', characterArtRoutes(db, repos, assetRoot, adapters, fetcher, detail))
+    .route('/', characterArtRoutes(db, repos, assetRoot, adapters, fetcher, detail, diagnostics))
     .get('/', (c) => {
       const q = c.req.query('q')?.trim().toLowerCase();
       const tag = c.req.query('tag')?.trim().toLowerCase();

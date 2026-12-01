@@ -22,3 +22,29 @@ const server = serve({
   console.log(`Tavern listening on http://${address}:${port}`);
 });
 server.once('close', app.closeDatabase);
+
+process.on('unhandledRejection', (reason) => {
+  app.diagnostics.recordEvent({
+    level: 'error',
+    source: 'server_process',
+    code: 'UNHANDLED_REJECTION',
+    message: reason instanceof Error ? reason.message : String(reason),
+    stack: reason instanceof Error ? (reason.stack ?? null) : null,
+  });
+});
+
+let shuttingDown = false;
+process.on('uncaughtException', (error) => {
+  app.diagnostics.recordEvent({
+    level: 'fatal',
+    source: 'server_process',
+    code: 'UNCAUGHT_EXCEPTION',
+    message: error instanceof Error ? error.message : String(error),
+    stack: error instanceof Error ? (error.stack ?? null) : null,
+  });
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { app.closeDatabase(); } catch { /* ignore shutdown cleanup failure */ }
+  try { server.close(); } catch { /* ignore shutdown cleanup failure */ }
+  process.exit(1);
+});

@@ -22,8 +22,8 @@ afterEach(() => db.close());
 
 test('creates the application tables and the FTS index, sets PRAGMAs and re-applies migration safely', () => {
   migrate(db);
-  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(26);
-  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(10);
+  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(28);
+  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(11);
   expect(one(db, 'PRAGMA foreign_keys')?.foreign_keys).toBe(1);
   expect(one(db, 'PRAGMA busy_timeout')?.timeout).toBe(5000);
   expect(one(db, 'SELECT ? AS value', undefined)?.value).toBeNull();

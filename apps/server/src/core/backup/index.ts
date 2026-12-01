@@ -36,6 +36,8 @@ export function exportBackup(db: Database, assets: string, includeSecrets: boole
           UPDATE tts_providers SET api_key = '', extra_headers_json = '{}';
           UPDATE image_providers SET api_key = '', extra_headers_json = '{}';
           DELETE FROM app_settings WHERE key IN ('auth_config', 'embedding_config', 'cloud_session_secret');
+          DELETE FROM diagnostic_events;
+          DELETE FROM telemetry_metrics;
           VACUUM;
         `);
       } finally { copy.close(); }
@@ -103,7 +105,7 @@ export function unpackBackup(input: Buffer) {
 function validate(db: Database, current = false) {
   db.exec('PRAGMA trusted_schema = OFF');
   const tables = new Set(all(db, "SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => name));
-  const required = current ? ['characters', 'chats', 'messages', 'schema_migrations', 'providers', 'chat_memories', 'regex_scripts', 'app_settings', 'message_states', 'tts_providers', 'chat_participants', 'memory_vault', 'memory_vault_fts', 'image_providers', 'message_illustrations', 'users', 'invite_codes', 'user_usage_daily', 'security_audit_logs', 'ai_creator_sessions', 'ai_creator_turns']
+  const required = current ? ['characters', 'chats', 'messages', 'schema_migrations', 'providers', 'chat_memories', 'regex_scripts', 'app_settings', 'message_states', 'tts_providers', 'chat_participants', 'memory_vault', 'memory_vault_fts', 'image_providers', 'message_illustrations', 'users', 'invite_codes', 'user_usage_daily', 'security_audit_logs', 'ai_creator_sessions', 'ai_creator_turns', 'diagnostic_events', 'telemetry_metrics']
     : ['characters', 'chats', 'messages', 'schema_migrations', 'providers'];
   if (required.some((name) => !tables.has(name)) || one(db, "SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')")
     || one(db, 'PRAGMA quick_check')?.quick_check !== 'ok' || one(db, 'PRAGMA foreign_key_check')) {
@@ -133,6 +135,8 @@ function validate(db: Database, current = false) {
     db.prepare('SELECT cover_path, assets_json FROM lorebooks LIMIT 0');
     db.prepare('SELECT image_path FROM lorebook_entries LIMIT 0');
     db.prepare('SELECT draft_art_path FROM ai_creator_sessions LIMIT 0');
+    db.prepare('SELECT id, level, source, fingerprint, request_id, breadcrumbs_json, resolved FROM diagnostic_events LIMIT 0');
+    db.prepare('SELECT id, kind, name, duration_ms, ttfb_ms, ok FROM telemetry_metrics LIMIT 0');
     loadAuth(db);
   }
 }

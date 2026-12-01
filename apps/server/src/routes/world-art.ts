@@ -10,13 +10,14 @@ import { redactArtText } from '../core/image-gen/character-art.js';
 import { buildWorldArtPrompt, hasLorebookArt } from '../core/image-gen/world-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { renderArt } from './art-render.js';
 import { ApiError, parse, readJson, readUploadForm, requireFound } from './http.js';
 
-export function worldArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch) {
+export function worldArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const { lorebooks } = repos;
   const get = (id: string) => requireFound(lorebooks.detail(id), 'Lorebook');
   const getEntry = (id: string, entryId?: string) => {
@@ -73,7 +74,8 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
       const input = parse(worldArtGenerateRequestSchema, await readJson(c));
       const { book } = verify(id, input, true);
       const image = await renderArt(repos, fetcher, input, input.aspect_ratio, c.req.raw.signal,
-        (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, { ...input, provider_id: undefined }));
+        (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, { ...input, provider_id: undefined }),
+        diagnostics);
       return c.json(save(id, input, image), 201);
     })
     .post('/:id/art/upload', async (c) => {

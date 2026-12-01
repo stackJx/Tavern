@@ -25,6 +25,8 @@ import { cloudScope } from '../core/cloud/scope.js';
 import type { Quota } from '../core/cloud/quota.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BackgroundWork } from '../core/background-work.js';
+import { getRequestId } from '../core/diagnostics/context.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { extractMemories } from '../core/vault/extractor.js';
 import type { VaultService } from '../core/vault/index.js';
 import { chatVaultRoutes, recallQuery } from './vault.js';
@@ -128,7 +130,7 @@ function validateReferences(repos: Repositories, chat: Omit<Chat, 'id' | 'create
 }
 
 export function chatRoutes(
-  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveGenerations, summaries: ActiveSummaries, vault: VaultService, fetcher: Fetch, assetRoot: string, background: BackgroundWork, quota?: Quota, cloud?: Accounts,
+  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveGenerations, summaries: ActiveSummaries, vault: VaultService, fetcher: Fetch, assetRoot: string, background: BackgroundWork, quota?: Quota, cloud?: Accounts, diagnostics?: DiagnosticsService,
 ) {
   const { chats, characters, personas } = repos;
   const get = (id: string) => requireFound(chats.get(id), 'Chat');
@@ -246,7 +248,7 @@ export function chatRoutes(
   }
 
   return new Hono()
-    .route('/', chatIllustrationRoutes(db, repos, adapters, fetcher, assetRoot))
+    .route('/', chatIllustrationRoutes(db, repos, adapters, fetcher, assetRoot, diagnostics))
     .route('/', chatVaultRoutes(db, repos, vault, adapters, focus))
     .route('/', chatMemoryRoutes(db, repos, adapters, summaries, async (chat, path) => {
       const context = contextForChat(repos, chat, focus(chat, path));
@@ -260,7 +262,7 @@ export function chatRoutes(
           db, service: vault, chat, characterId, path, provider, model, adapter: adapters[provider.type],
           scope: chat.vault_config.inherit_character_vault ? 'character' : 'chat', signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]), stillCurrent,
         });
-      });
+      }, 'vault_extract');
     }))
     .get('/', (c) => c.json(chats.list(c.req.query('characterId')).filter((chat) => !isPlayer() || characters.get(chat.character_id)?.is_published)
       .map((chat) => isPlayer() ? sanitizeChatForPlayer(chat) : publicChat(chat, repos.providers))))
@@ -701,8 +703,15 @@ export function chatRoutes(
         const controller = new AbortController();
         active.set(id, controller);
         const requestSignal = c.req.raw.signal;
+        const requestId = getRequestId() ?? null;
         c.header('X-Accel-Buffering', 'no');
         const response = streamSSE(c, async (stream) => {
+          const streamStarted = performance.now();
+          let ttfbMs: number | null = null;
+          let streamOk = true;
+          let streamErrorCode: string | null = null;
+          let lastProviderType = first.provider.type;
+          let lastModel = first.model;
           function disconnect() {
             controller.abort();
             stream.abort();
@@ -710,17 +719,24 @@ export function chatRoutes(
           stream.onAbort(() => controller.abort());
           requestSignal.addEventListener('abort', disconnect, { once: true });
           if (requestSignal.aborted) disconnect();
-          const emit = <K extends keyof ChatSseEvents>(event: K, data: ChatSseEvents[K]) =>
-            stream.writeSSE({ event, data: JSON.stringify(data) });
+          const emit = <K extends keyof ChatSseEvents>(event: K, data: ChatSseEvents[K]) => {
+            if ((event === 'delta' || event === 'reasoning') && ttfbMs === null) {
+              ttfbMs = Math.round(performance.now() - streamStarted);
+            }
+            return stream.writeSSE({ event, data: JSON.stringify(data) });
+          };
 
           async function runTurn(prepared: typeof first, turn: typeof started & { strategy?: 'swipe' | 'branch' }, more: boolean) {
             const { context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, modelName, guard } = prepared;
+            lastProviderType = provider.type;
+            lastModel = model;
             let content = turn.assistant.content;
             const previousReasoning = turn.assistant.metadata.reasoning;
             let reasoning = typeof previousReasoning === 'string' ? previousReasoning : '';
             let usage: Usage | undefined;
             let finishReason: string | undefined;
             let failure: ChatSseEvents['error'] | undefined;
+            let failureStack: string | null = null;
             const inputTokens = reservation ? estimate(upstreamMessages) : 0;
             const maxTokens = Math.min(preview.stats.maxResponseTokens, refused ? Infinity : reservation?.allowance(inputTokens) ?? Infinity);
             let requested = false;
@@ -783,6 +799,7 @@ export function chatRoutes(
               }
             } catch (error) {
               if (!controller.signal.aborted && !replaced) {
+                failureStack = error instanceof Error ? (error.stack ?? null) : null;
                 failure = {
                   code: 'UPSTREAM_ERROR',
                   message: error instanceof UpstreamError ? error.message : 'Generation with the provider failed',
@@ -826,8 +843,32 @@ export function chatRoutes(
                 }
               }
               if (!message) failure = { code: 'MESSAGE_MISSING', message: 'The generated message no longer exists' };
-            } catch {
+            } catch (error) {
+              failureStack = error instanceof Error ? (error.stack ?? null) : null;
               failure = { code: 'PERSISTENCE_ERROR', message: 'Could not save the generated response' };
+            }
+            if (failure && !controller.signal.aborted) {
+              streamOk = false;
+              streamErrorCode = failure.code;
+              diagnostics?.recordEvent({
+                level: 'error',
+                source: 'server_sse',
+                request_id: requestId,
+                code: failure.code,
+                message: failure.message,
+                stack: failureStack,
+                route: c.req.path,
+                method: c.req.method,
+                status_code: 502,
+                duration_ms: Math.round(performance.now() - streamStarted),
+                user_id: user?.user.id ?? null,
+                user_role: user?.user.role ?? 'local',
+                context: {
+                  chat_mode: chat.chat_mode,
+                  provider_type: provider.type,
+                  model,
+                },
+              });
             }
             if (stream.aborted) return false;
             if (trailingVisible && !replaced) await emit('delta', { text: trailingVisible });
@@ -854,6 +895,31 @@ export function chatRoutes(
               if (!await runTurn(prepared, { assistant, userMessageId: undefined }, turn + 1 < turns)) break;
             }
           } catch (error) {
+            if (!controller.signal.aborted) {
+              const code = error instanceof ApiError ? error.code : 'GROUP_TURN_FAILED';
+              const message = error instanceof Error ? error.message : 'Could not prepare the next group reply';
+              streamOk = false;
+              streamErrorCode = code;
+              diagnostics?.recordEvent({
+                level: 'error',
+                source: 'server_sse',
+                request_id: requestId,
+                code,
+                message,
+                stack: error instanceof Error ? (error.stack ?? null) : null,
+                route: c.req.path,
+                method: c.req.method,
+                status_code: error instanceof ApiError ? error.status : 500,
+                duration_ms: Math.round(performance.now() - streamStarted),
+                user_id: user?.user.id ?? null,
+                user_role: user?.user.role ?? 'local',
+                context: {
+                  chat_mode: chat.chat_mode,
+                  provider_type: lastProviderType,
+                  model: lastModel,
+                },
+              });
+            }
             if (!controller.signal.aborted && !stream.aborted) {
               await emit('error', error instanceof ApiError ? { code: error.code, message: error.message }
                 : { code: 'GROUP_TURN_FAILED', message: 'Could not prepare the next group reply' });
@@ -862,6 +928,22 @@ export function chatRoutes(
             requestSignal.removeEventListener('abort', disconnect);
             active.delete(id);
             reservation?.close();
+            diagnostics?.recordMetric({
+              kind: 'sse_stream',
+              name: 'POST /api/chats/:id/messages/stream',
+              request_id: requestId,
+              status_code: streamOk ? 200 : 502,
+              ok: streamOk,
+              duration_ms: Math.round(performance.now() - streamStarted),
+              ttfb_ms: ttfbMs,
+              error_code: streamErrorCode,
+              meta: {
+                chat_mode: chat.chat_mode,
+                provider_type: lastProviderType,
+                model: lastModel,
+                ...(controller.signal.aborted && { aborted: true }),
+              },
+            });
           }
         });
         handedOff = true;

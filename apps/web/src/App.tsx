@@ -23,6 +23,7 @@ const SystemSettingsModal = lazy(() => import('./components/settings/SystemSetti
 const views = {
   admin: lazy(() => import('./components/admin/AdminConsole')),
   characters: lazy(() => import('./components/characters/CharacterLibrary')),
+  diagnostics: lazy(() => import('./components/diagnostics/DiagnosticsView')),
   lorebooks: lazy(() => import('./components/lorebooks/LorebookManager')),
   presets: lazy(() => import('./components/presets/PresetManager')),
   providers: lazy(() => import('./components/providers/ProviderSettings')),

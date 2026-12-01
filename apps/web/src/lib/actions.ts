@@ -1,8 +1,34 @@
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { ApiError } from '../api/client';
+import { useAccount } from '../stores/account.store';
+import { formatLocalAiReport, isAbortError } from './diagnostics';
 
 export function reportError(error: unknown) {
-  toast.error(error instanceof Error ? error.message : '操作失败，请重试');
+  const message = error instanceof Error ? error.message : '操作失败，请重试';
+  const isPlayer = useAccount.getState().account?.user?.role === 'player';
+  const shouldOfferCopy = !isPlayer
+    && !isAbortError(error)
+    && (!(error instanceof ApiError)
+      || !error.status
+      || error.status >= 500
+      || (Boolean(error.requestId) && error.status !== 401));
+
+  if (shouldOfferCopy) {
+    toast.error(message, {
+      action: {
+        label: '复制诊断',
+        onClick: () => {
+          void copyText(formatLocalAiReport(error)).then(
+            () => toast.success('已复制诊断信息'),
+            () => toast.error('复制诊断信息失败'),
+          );
+        },
+      },
+    });
+    return;
+  }
+  toast.error(message);
 }
 
 export function useAction() {

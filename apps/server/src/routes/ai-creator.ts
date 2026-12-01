@@ -18,6 +18,8 @@ import { buildCharacterArtPrompt } from '../core/image-gen/character-art.js';
 import type { ArtPromptOptions } from '../core/image-gen/character-art.js';
 import { buildWorldArtPrompt } from '../core/image-gen/world-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
+import { getRequestId } from '../core/diagnostics/context.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { renderArt } from './art-render.js';
 import { detachedAvatar } from './character-art.js';
 import { mergeDraftPatch } from '../core/ai-assist/merge.js';
@@ -49,7 +51,7 @@ function draftFor(session: AiCreatorSession, input: unknown) {
     : parse(creatorLorebookDraftSchema.strict(), input);
 }
 
-export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string) {
+export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
   const { aiCreator, characters, lorebooks, providers } = repos;
   const get = (id: string) => requireFound(aiCreator.get(id), 'Creator session');
   const idle = (id: string) => {
@@ -209,7 +211,7 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       try {
         const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
         const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, c.req.raw.signal]),
-          (signal) => describe(session, { style: input.style }, signal));
+          (signal) => describe(session, { style: input.style }, signal), diagnostics);
         const draft_art_path = saveCreatorDraftArt(assetRoot, id, image.ext, image.bytes);
         let updated;
         try { updated = requireFound(aiCreator.update(id, { draft_art_path }), 'Creator session'); }
@@ -263,14 +265,22 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       const assistantTurnId = nanoid();
       const controller = new AbortController();
       const request = c.req.raw.signal;
+      const requestId = getRequestId() ?? null;
       active.set(id, controller);
       c.header('X-Accel-Buffering', 'no');
       return streamSSE(c, async (stream) => {
+        const streamStarted = performance.now();
+        let ttfbMs: number | null = null;
+        let streamOk = true;
+        let streamErrorCode: string | null = null;
         const disconnect = () => { controller.abort(); stream.abort(); };
         request.addEventListener('abort', disconnect, { once: true });
         stream.onAbort(() => controller.abort());
         if (request.aborted) disconnect();
         const emit = async <K extends keyof AiCreatorSseEvents>(event: K, data: AiCreatorSseEvents[K]) => {
+          if ((event === 'delta' || event === 'reasoning') && ttfbMs === null) {
+            ttfbMs = Math.round(performance.now() - streamStarted);
+          }
           if (!stream.aborted) await stream.writeSSE({ event, data: JSON.stringify(data) });
         };
         try {
@@ -288,11 +298,44 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
           }, merged.draft)!;
           if (result.patch || result.warning) await emit('draft', { ...merged, warning: result.warning });
           await emit('done', saved);
-        } catch {
-          if (!controller.signal.aborted) await emit('error', { code: 'AI_ASSIST_UPSTREAM', message: 'Draft generation failed with the selected provider' });
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            streamOk = false;
+            streamErrorCode = 'AI_ASSIST_UPSTREAM';
+            diagnostics?.recordEvent({
+              level: 'error',
+              source: 'server_sse',
+              request_id: requestId,
+              code: 'AI_ASSIST_UPSTREAM',
+              message: error instanceof Error ? error.message : 'Draft generation failed with the selected provider',
+              stack: error instanceof Error ? (error.stack ?? null) : null,
+              route: c.req.path,
+              method: c.req.method,
+              status_code: 502,
+              duration_ms: Math.round(performance.now() - streamStarted),
+              context: { kind: session.kind, provider_type: provider.type, model },
+            });
+            await emit('error', { code: 'AI_ASSIST_UPSTREAM', message: 'Draft generation failed with the selected provider' });
+          }
         } finally {
           request.removeEventListener('abort', disconnect);
           active.delete(id);
+          diagnostics?.recordMetric({
+            kind: 'sse_stream',
+            name: 'POST /api/ai-assist/sessions/:id/turn/stream',
+            request_id: requestId,
+            status_code: streamOk ? 200 : 502,
+            ok: streamOk,
+            duration_ms: Math.round(performance.now() - streamStarted),
+            ttfb_ms: ttfbMs,
+            error_code: streamErrorCode,
+            meta: {
+              kind: session.kind,
+              provider_type: provider.type,
+              model,
+              ...(controller.signal.aborted && { aborted: true }),
+            },
+          });
         }
       });
     });

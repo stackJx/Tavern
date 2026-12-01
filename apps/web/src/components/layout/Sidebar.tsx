@@ -1,7 +1,10 @@
-import { BookOpen, BookOpenText, Cable, CircleUserRound, Ellipsis, GalleryVerticalEnd, LogOut, Headphones, Image, Lamp, MessageCircle, MessagesSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Regex, Settings2, Shield, Trash2 } from 'lucide-react';
+import { Activity, BookOpen, BookOpenText, Cable, CircleUserRound, Ellipsis, GalleryVerticalEnd, LogOut, Headphones, Image, Lamp, MessageCircle, MessagesSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Regex, Settings2, Shield, Trash2 } from 'lucide-react';
 import type { Chat } from '@tavern/shared';
+import { useEffect, useState } from 'react';
 import { accountApi } from '../../api/account';
+import { diagnosticsApi } from '../../api/diagnostics';
 import { useAction } from '../../lib/actions';
+import { DIAGNOSTICS_CHANGED_EVENT } from '../../lib/diagnostics';
 import { useAccount, usePlayer } from '../../stores/account.store';
 import { useCatalog } from '../../stores/catalog.store';
 import { useChat } from '../../stores/chat.store';
@@ -41,6 +44,26 @@ export function Sidebar({ compact, mobile = false, onDelete, onRename, onBatchDe
   const chats = useCatalog((state) => state.chats);
   const batch = useBatchSelection(chats?.map(({ id }) => id) ?? [], batchResetVersion);
   const generating = useChat((state) => state.generation?.id);
+  const [openDiagnostics, setOpenDiagnostics] = useState(0);
+
+  useEffect(() => {
+    if (player) {
+      setOpenDiagnostics(0);
+      return;
+    }
+    let cancelled = false;
+    function refreshCount() {
+      void diagnosticsApi.listEvents({ resolved: 'open', limit: 1 })
+        .then((res) => { if (!cancelled) setOpenDiagnostics(res.openCount); })
+        .catch(() => {});
+    }
+    refreshCount();
+    window.addEventListener(DIAGNOSTICS_CHANGED_EVENT, refreshCount);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(DIAGNOSTICS_CHANGED_EVENT, refreshCount);
+    };
+  }, [player]);
 
   return <div className="sidebar-content">
     {!mobile && <div className="sidebar-brand">
@@ -91,6 +114,11 @@ export function Sidebar({ compact, mobile = false, onDelete, onRename, onBatchDe
           <Icon aria-hidden="true" /><span>{label}</span>
         </Button>
       </Tooltip>)}
+      <Tooltip label="诊断与性能"><Button className="nav-item" variant="ghost" aria-label="诊断与性能"
+        aria-current={view === 'diagnostics' ? 'page' : undefined} onClick={() => navigate('diagnostics')}>
+        <Activity aria-hidden="true" /><span>诊断与性能</span>
+        {openDiagnostics > 0 && <Badge variant="danger" className="sidebar-badge">{openDiagnostics > 99 ? '99+' : openDiagnostics}</Badge>}
+      </Button></Tooltip>
       <Tooltip label="安全与备份"><Button className="nav-item" variant="ghost" aria-label="安全与备份"
         onClick={() => setSystemSettings(true)}><Shield aria-hidden="true" /><span>安全与备份</span></Button></Tooltip>
       {account?.user?.role === 'admin' && <Tooltip label="运营管理"><Button className="nav-item" variant="ghost" aria-label="运营管理"

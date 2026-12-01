@@ -9,6 +9,8 @@ import { clearDanglingVisualPaths } from '../core/image-gen/art-files.js';
 import { removeIllustrationFiles, saveIllustration } from '../core/image-gen/files.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import { getRequestId } from '../core/diagnostics/context.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
@@ -17,7 +19,7 @@ import { safeProviderUrl } from './vault.js';
 
 const redact = (provider: ImageProvider, text: string) => provider.api_key ? text.replaceAll(provider.api_key, '[redacted]') : text;
 
-export function imageProviderRoutes(repos: Repositories, fetcher: Fetch) {
+export function imageProviderRoutes(repos: Repositories, fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const providers = repos.imageProviders;
   const get = (id: string) => requireFound(providers.get(id), 'Image provider');
   function config(input: unknown) {
@@ -29,29 +31,75 @@ export function imageProviderRoutes(repos: Repositories, fetcher: Fetch) {
   return new Hono()
     .use('*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next(); })
     .get('/', (c) => c.json(providers.list().map(publicImageProvider)))
-    .post('/', async (c) => c.json(publicImageProvider(providers.insert(config(await readJson(c)))), 201))
+    .post('/', async (c) => {
+      const created = providers.insert(config(await readJson(c)));
+      diagnostics?.invalidateSecrets();
+      return c.json(publicImageProvider(created), 201);
+    })
     .patch('/:id', async (c) => {
       const id = c.req.param('id');
       const input = await readObject(c);
       const previous = get(id);
       const draft = config({ ...previous, ...input, api_key: input.api_key ?? '' });
       const reuse = draft.type === previous.type && new URL(draft.base_url).origin === new URL(previous.base_url).origin;
-      return c.json(publicImageProvider(providers.update(id, { ...draft,
+      const updated = providers.update(id, { ...draft,
         api_key: input.api_key === undefined && reuse ? previous.api_key : draft.api_key,
         extra_headers: input.extra_headers === undefined && !reuse ? {} : draft.extra_headers,
-      })!));
+      })!;
+      diagnostics?.invalidateSecrets();
+      return c.json(publicImageProvider(updated));
     })
     .delete('/:id', (c) => {
       requireFound(providers.remove(c.req.param('id')) ? true : undefined, 'Image provider');
+      diagnostics?.invalidateSecrets();
       return c.json({ ok: true });
     })
     .post('/:id/test', async (c) => {
       const provider = get(c.req.param('id'));
+      const started = performance.now();
+      const requestId = getRequestId() ?? null;
       try {
         const image = await generateImage(fetcher, provider, 'A plain watercolor postcard showing a quiet green hill, no text', '1:1',
           AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(75_000)]));
+        diagnostics?.recordMetric({
+          kind: 'image_gen',
+          name: `imageProvider.test:${provider.type}`,
+          request_id: requestId,
+          status_code: 200,
+          ok: true,
+          duration_ms: Math.round(performance.now() - started),
+          meta: { provider_type: provider.type },
+        });
         return c.json({ ok: true, format: image.ext, bytes: image.bytes.length });
-      } catch { throw new ApiError(502, 'IMAGE_UPSTREAM', 'The provider did not return a valid image'); }
+      } catch (error) {
+        const duration_ms = Math.round(performance.now() - started);
+        if (!c.req.raw.signal.aborted) {
+          diagnostics?.recordMetric({
+            kind: 'image_gen',
+            name: `imageProvider.test:${provider.type}`,
+            request_id: requestId,
+            status_code: 502,
+            ok: false,
+            duration_ms,
+            error_code: 'IMAGE_UPSTREAM',
+            meta: { provider_type: provider.type },
+          });
+          diagnostics?.recordEvent({
+            level: 'error',
+            source: 'server_upstream',
+            request_id: requestId,
+            code: 'IMAGE_UPSTREAM',
+            message: error instanceof Error ? error.message : 'Image provider test failed',
+            stack: error instanceof Error ? (error.stack ?? null) : null,
+            route: c.req.path,
+            method: c.req.method,
+            status_code: 502,
+            duration_ms,
+            context: { provider_type: provider.type },
+          });
+        }
+        throw new ApiError(502, 'IMAGE_UPSTREAM', 'The provider did not return a valid image');
+      }
     });
 }
 
@@ -60,7 +108,7 @@ export function clearDeletedIllustrationBackgrounds(repos: Repositories, paths: 
 }
 
 export function chatIllustrationRoutes(
-  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, assetRoot: string,
+  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService,
 ) {
   const { chats, imageProviders } = repos;
   const generating = new Set<string>();
@@ -85,6 +133,8 @@ export function chatIllustrationRoutes(
       const provider = (chat.provider_id && repos.providers.get(chat.provider_id)) || repos.providers.getDefault();
       const model = chat.model_override || provider?.default_model;
       if (!provider || !model) throw new ApiError(409, 'PROVIDER_REQUIRED', 'Configure a chat model to generate a scene description');
+      const started = performance.now();
+      const requestId = getRequestId() ?? null;
       try {
         const context = chats.tree(chat.id).pathTo(message.parent_id).slice(-4).map(({ content }) => cleanForSpeech(content).slice(0, 1200));
         const result = await generateDraft({
@@ -95,8 +145,45 @@ export function chatIllustrationRoutes(
             style: imageStyles[style] ?? style, aspectRatio: args.aspectRatio ?? '16:9' },
           signal: AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(45_000)]),
         });
+        diagnostics?.recordMetric({
+          kind: 'llm_upstream',
+          name: `illustration.prompt:${provider.type}`,
+          request_id: requestId,
+          status_code: 200,
+          ok: true,
+          duration_ms: Math.round(performance.now() - started),
+          meta: { provider_type: provider.type },
+        });
         return c.json({ prompt: redact(image, result.prompt), style, swipeIndex: args.swipeIndex ?? message.active_swipe_index });
-      } catch { throw new ApiError(502, 'IMAGE_PROMPT_FAILED', 'The chat model could not prepare the image prompt'); }
+      } catch (error) {
+        const duration_ms = Math.round(performance.now() - started);
+        if (!c.req.raw.signal.aborted) {
+          diagnostics?.recordMetric({
+            kind: 'llm_upstream',
+            name: `illustration.prompt:${provider.type}`,
+            request_id: requestId,
+            status_code: 502,
+            ok: false,
+            duration_ms,
+            error_code: 'IMAGE_PROMPT_FAILED',
+            meta: { provider_type: provider.type },
+          });
+          diagnostics?.recordEvent({
+            level: 'error',
+            source: 'server_upstream',
+            request_id: requestId,
+            code: 'IMAGE_PROMPT_FAILED',
+            message: error instanceof Error ? error.message : 'Illustration prompt generation failed',
+            stack: error instanceof Error ? (error.stack ?? null) : null,
+            route: c.req.path,
+            method: c.req.method,
+            status_code: 502,
+            duration_ms,
+            context: { provider_type: provider.type },
+          });
+        }
+        throw new ApiError(502, 'IMAGE_PROMPT_FAILED', 'The chat model could not prepare the image prompt');
+      }
     })
     .post('/:chatId/messages/:messageId/illustrate', async (c) => {
       const args = parse(generateIllustrationRequestSchema, await readJson(c, true));
@@ -108,9 +195,51 @@ export function chatIllustrationRoutes(
       try {
         const prompt = redact(provider, args.prompt ?? (imageStyles[style] ?? style) + '. ' + cleanForSpeech(content).slice(0, 5000));
         const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
+        const aspectRatio = args.aspectRatio ?? '16:9';
+        const started = performance.now();
+        const requestId = getRequestId() ?? null;
         let rendered: Awaited<ReturnType<typeof generateImage>>;
-        try { rendered = await generateImage(fetcher, provider, prompt, args.aspectRatio ?? '16:9', signal); signal.throwIfAborted(); }
-        catch { throw new ApiError(502, 'IMAGE_UPSTREAM', 'The provider did not return a valid image'); }
+        try {
+          rendered = await generateImage(fetcher, provider, prompt, aspectRatio, signal);
+          signal.throwIfAborted();
+          diagnostics?.recordMetric({
+            kind: 'image_gen',
+            name: `illustration:${provider.type}`,
+            request_id: requestId,
+            status_code: 200,
+            ok: true,
+            duration_ms: Math.round(performance.now() - started),
+            meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
+          });
+        } catch (error) {
+          const duration_ms = Math.round(performance.now() - started);
+          if (!c.req.raw.signal.aborted) {
+            diagnostics?.recordMetric({
+              kind: 'image_gen',
+              name: `illustration:${provider.type}`,
+              request_id: requestId,
+              status_code: 502,
+              ok: false,
+              duration_ms,
+              error_code: 'IMAGE_UPSTREAM',
+              meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
+            });
+            diagnostics?.recordEvent({
+              level: 'error',
+              source: 'server_upstream',
+              request_id: requestId,
+              code: 'IMAGE_UPSTREAM',
+              message: error instanceof Error ? error.message : 'Illustration image generation failed',
+              stack: error instanceof Error ? (error.stack ?? null) : null,
+              route: c.req.path,
+              method: c.req.method,
+              status_code: 502,
+              duration_ms,
+              context: { provider_type: provider.type, aspect_ratio: aspectRatio },
+            });
+          }
+          throw new ApiError(502, 'IMAGE_UPSTREAM', 'The provider did not return a valid image');
+        }
         const latest = chats.getMessage(chat.id, message.id);
         if (!latest || JSON.stringify(latest.swipes) !== JSON.stringify(message.swipes)
           || (latest.swipes[index] ?? latest.content) !== content) {

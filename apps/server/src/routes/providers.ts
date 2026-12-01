@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { UpstreamError } from '../core/providers/adapter.js';
 import type { createAdapters } from '../core/providers/index.js';
+import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { transaction } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import type { Repositories } from '../db/repositories/index.js';
@@ -54,7 +55,7 @@ export function publicProvider(provider: ProviderConfig): PublicProvider {
   };
 }
 
-export function providerRoutes(db: Database, { providers }: Repositories, adapters: ReturnType<typeof createAdapters>) {
+export function providerRoutes(db: Database, { providers }: Repositories, adapters: ReturnType<typeof createAdapters>, diagnostics?: DiagnosticsService) {
   const get = (id: string) => requireFound(providers.get(id), 'Provider');
   const timeout = (signal: AbortSignal, ms = 10000) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
   const modelsFor = async (provider: ProviderConfig, signal: AbortSignal) =>
@@ -113,6 +114,7 @@ export function providerRoutes(db: Database, { providers }: Repositories, adapte
         ? await modelsFor(draft, timeout(c.req.raw.signal, 3500)).catch(() => [])
         : safeModels(parse(metadataSchema, input.models_meta), fields.api_key);
       const provider = providers.insert({ ...fields, models_cache: models.map(({ id }) => id), models_meta: models });
+      diagnostics?.invalidateSecrets();
       c.header('Cache-Control', 'no-store');
       return c.json(publicProvider(provider), 201);
     })
@@ -131,6 +133,7 @@ export function providerRoutes(db: Database, { providers }: Repositories, adapte
         ...fields, api_key, extra_headers, models_meta: models,
         models_cache: input.models_meta !== undefined ? models.map(({ id }) => id) : clearCache ? [] : current.models_cache,
       }), 'Provider');
+      diagnostics?.invalidateSecrets();
       c.header('Cache-Control', 'no-store');
       return c.json(publicProvider(updated));
     })
@@ -144,6 +147,7 @@ export function providerRoutes(db: Database, { providers }: Repositories, adapte
           if (fallback) providers.update(fallback.id, { is_default: true });
         }
       });
+      diagnostics?.invalidateSecrets();
       return c.json({ ok: true });
     })
     .post('/:id/test', async (c) => {
