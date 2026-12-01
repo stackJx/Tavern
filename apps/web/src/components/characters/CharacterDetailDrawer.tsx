@@ -1,5 +1,5 @@
 import { characterStateConfigSchema } from '@tavern/shared';
-import { ArrowUpRight, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowUpRight, Download, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { charactersApi } from '../../api/characters';
@@ -16,6 +16,7 @@ import { FileButton } from '../FileButton';
 import { Badge, Button, ConfirmDialog, Drawer, Input, Skeleton, Tabs, Switch, TagInput, Textarea, buttonClass } from '../ui';
 import type { Confirm } from '../ui';
 
+const AiCreatorModal = lazy(() => import('../ai-assist/AiCreatorModal'));
 const VaultManager = lazy(() => import('../vault/VaultManager'));
 
 type Draft = Pick<CharacterDetail, 'name' | 'description' | 'personality' | 'scenario' | 'first_mes' | 'alternate_greetings'
@@ -148,6 +149,7 @@ export function CharacterDetailDrawer({ id, onClose }: { id: string; onClose: ()
   const [current, setCurrent] = useState<CharacterDetail>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [ai, setAi] = useState(false);
   useEffect(() => {
     if (create) return;
     let live = true;
@@ -157,8 +159,12 @@ export function CharacterDetailDrawer({ id, onClose }: { id: string; onClose: ()
     });
     return () => { live = false; };
   }, [id, create, retry]);
-  return <Drawer open onOpenChange={(open) => { if (!open) onClose(); }} title={create ? '新建角色' : current?.name ?? '编辑角色'} className="character-detail">
+  return <><Drawer open onOpenChange={(open) => { if (!open) onClose(); }} title={create ? '新建角色' : current?.name ?? '编辑角色'} className="character-detail">
+    {current && <div className="toolbar mb-3"><Button onClick={() => setAi(true)}><Sparkles />AI 多轮打磨</Button></div>}
     {error ? <div className="stack"><p role="alert">{error}</p><Button onClick={() => setRetry((value) => value + 1)}>重试</Button></div>
-      : current || create ? <CharacterForm current={current} close={onClose} /> : <Skeleton lines={6} />}
-  </Drawer>;
+      : current || create ? <CharacterForm key={current?.updated_at ?? id} current={current} close={onClose} /> : <Skeleton lines={6} />}
+  </Drawer>
+    {ai && current && <Suspense fallback={null}><AiCreatorModal mode="character" characterId={current.id}
+      onApply={() => setRetry((value) => value + 1)} close={() => setAi(false)} /></Suspense>}
+  </>;
 }

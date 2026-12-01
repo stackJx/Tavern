@@ -3,7 +3,7 @@ import {
   personaInputSchema, presetInputSchema, providerInputSchema, tokenCounter,
 } from '@tavern/shared';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { all, one, openDatabase } from '../db/connection.js';
+import { all, one, openDatabase, run } from '../db/connection.js';
 import type { Database } from '../db/connection.js';
 import { migrate } from '../db/migrations.js';
 import { createRepositories } from '../db/repositories/index.js';
@@ -22,8 +22,8 @@ afterEach(() => db.close());
 
 test('creates the application tables and the FTS index, sets PRAGMAs and re-applies migration safely', () => {
   migrate(db);
-  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(24);
-  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(8);
+  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(26);
+  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(9);
   expect(one(db, 'PRAGMA foreign_keys')?.foreign_keys).toBe(1);
   expect(one(db, 'PRAGMA busy_timeout')?.timeout).toBe(5000);
   expect(one(db, 'SELECT ? AS value', undefined)?.value).toBeNull();
@@ -208,4 +208,25 @@ test('cloud bootstrap adopts v7-era data once and keeps credentials outside publ
   expect(repos.personas.get(persona.id)?.owner_user_id).toBe(admin.id);
   initializeCloud(db, 'other', 'second passphrase');
   expect(store.list()).toHaveLength(1);
+});
+
+test('v9 upgrades a v8 database and stores ordered creator snapshots with a cascading delete', () => {
+  seed(db);
+  const character = repos.characters.list()[0];
+  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions');
+  run(db, 'DELETE FROM schema_migrations WHERE version = 9');
+  migrate(db);
+  migrate(db);
+  expect(repos.characters.get(character.id)).toEqual(character);
+  const session = repos.aiCreator.insert({
+    owner_user_id: null, kind: 'lorebook', title: 'Planning', target_character_id: null, target_lorebook_id: null,
+    language: 'en', with_lorebook: true, locked_fields: [], provider_id: null, model_override: null,
+    current_draft: { entries: [] }, status: 'draft',
+  });
+  repos.aiCreator.append(session.id, { id: 'u', content: 'Ideas?' },
+    { id: 'a', content: 'Try a forest.', draft_snapshot: { entries: [] }, changed_fields: [] }, { entries: [] });
+  expect(repos.aiCreator.detail(session.id)?.turns.map(({ seq, role }) => [seq, role])).toEqual([[1, 'user'], [2, 'assistant']]);
+  expect(repos.aiCreator.snapshot(session.id, 'a')).toEqual({ entries: [] });
+  repos.aiCreator.remove(session.id);
+  expect(one(db, 'SELECT * FROM ai_creator_turns WHERE session_id = ?', session.id)).toBeUndefined();
 });

@@ -409,7 +409,43 @@ CREATE INDEX IF NOT EXISTS idx_chats_owner_updated ON chats(owner_user_id, updat
 CREATE INDEX IF NOT EXISTS idx_personas_owner ON personas(owner_user_id);
 `;
 
-export const schemaVersion = 8;
+const aiCreatorSql = `
+CREATE TABLE IF NOT EXISTS ai_creator_sessions (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'character',
+  title TEXT NOT NULL,
+  target_character_id TEXT,
+  target_lorebook_id TEXT,
+  language TEXT NOT NULL DEFAULT 'zh',
+  provider_id TEXT,
+  model_override TEXT,
+  with_lorebook INTEGER NOT NULL DEFAULT 1,
+  locked_fields_json TEXT NOT NULL DEFAULT '[]',
+  current_draft_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (target_character_id) REFERENCES characters(id) ON DELETE SET NULL,
+  FOREIGN KEY (target_lorebook_id) REFERENCES lorebooks(id) ON DELETE SET NULL,
+  FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_creator_sessions_updated ON ai_creator_sessions(kind, updated_at DESC);
+CREATE TABLE IF NOT EXISTS ai_creator_turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  draft_snapshot_json TEXT,
+  changed_fields_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES ai_creator_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ai_creator_turns_session_seq ON ai_creator_turns(session_id, seq ASC);
+`;
+
+export const schemaVersion = 9;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -445,6 +481,10 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 8)) {
       db.exec(cloudHostingAndShieldSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 8, 'cloud_hosting_and_shield', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 9)) {
+      db.exec(aiCreatorSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 9, 'ai_creator_sessions', new Date().toISOString());
     }
   });
 }

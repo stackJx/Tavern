@@ -671,3 +671,77 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
 .cloud-model-options { max-height: 280px; overflow-y: auto; }
 .cloud-model-options .check-row { cursor: pointer; min-width: 0; }
 .cloud-model-options .check-row span { min-width: 0; }
+
+.creator-dialog.ui-dialog { width: min(1120px, 96vw); height: min(840px, 92dvh); max-height: none; }
+.creator-dialog > .overlay-heading, .creator-dialog > .overlay-footer { flex: none; }
+.creator-dialog > .overlay-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.creator-dialog > .overlay-footer { gap: 8px; }
+.creator-dialog :is(button, .ui-select) { min-width: 40px; min-height: 40px; }
+.creator-placeholder { padding: 16px; }
+.creator-tools { flex: none; max-height: 42%; overflow: auto; padding: 8px 16px; border-bottom: 1px solid var(--border-subtle); }
+.creator-quick-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.creator-quick-controls .ui-select { justify-self: start; max-width: 100%; }
+.creator-quick-controls .ui-select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.creator-tools .ui-collapsible { margin-top: 8px; }
+.creator-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: end; padding: 8px; }
+.creator-tabs, .creator-columns, .creator-column { min-width: 0; min-height: 0; }
+.creator-tabs { flex: 1; display: flex; flex-direction: column; }
+.creator-tab-list { display: none; }
+.creator-columns { display: grid; grid-template-columns: minmax(0, 45fr) minmax(0, 55fr); flex: 1; }
+.creator-column { display: flex; flex-direction: column; }
+.creator-column-title { margin: 0; padding: 14px 16px 8px; font: 600 16px/1.35 var(--sans); }
+.creator-draft { border-inline-start: 1px solid var(--border-subtle); background: var(--bg-canvas); }
+.creator-feed, .creator-draft-scroll { min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.creator-feed { display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 12px; }
+.creator-intro { align-self: center; display: grid; gap: 8px; padding: 24px 8px; max-width: 32ch; text-align: center; }
+.creator-intro > span { margin-inline: auto; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: var(--action-text); background: var(--accent-soft); }
+.creator-intro h3 { font-size: 16px; font-weight: 600; }
+.creator-intro p { color: var(--text-secondary); font-size: 13px; }
+.creator-message { flex: none; display: grid; min-width: 0; gap: 8px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; }
+.creator-message > strong { font-size: 12px; color: var(--text-secondary); }
+.creator-user { margin-inline-start: 20px; background: var(--bg-elevated); }
+.creator-assistant { margin-inline-end: 12px; background: var(--bg-surface); }
+.creator-message :is(.rp-prose, .pre-wrap), .creator-reasoning, .creator-version, .creator-warning { overflow-wrap: anywhere; }
+.creator-message .rp-prose { font-size: 14px; }
+.creator-reasoning { white-space: pre-wrap; max-height: 160px; overflow: auto; padding: 8px; color: var(--text-secondary); font-size: 13px; }
+.creator-version { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--action-text); }
+.creator-progress, .creator-warning { color: var(--action-text); font-size: 13px; }
+.creator-composer { flex: none; padding: 8px 16px 12px; border-top: 1px solid var(--border-subtle); }
+.creator-chips { display: flex; gap: 8px; overflow-x: auto; padding-block: 4px 8px; overscroll-behavior-x: contain; }
+.creator-chips button { flex: none; }
+.creator-compose-row, .creator-inline-edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.creator-compose-row textarea { resize: none; field-sizing: content; min-height: 48px; max-height: 124px; }
+.creator-draft-scroll { padding: 4px 16px 16px; }
+.creator-editor { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.creator-field { min-width: 0; padding: 0 8px 8px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); }
+.creator-field-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 44px; }
+.creator-field-heading > :is(label, h3) { margin-inline-end: auto; font-size: 13px; font-weight: 600; }
+.creator-locked { color: var(--action-text); background: var(--accent-soft); }
+.creator-highlight { border-color: var(--accent); animation: creator-change 1.6s ease-out; }
+@keyframes creator-change {
+  0%, 40% { background: var(--accent-soft); }
+  100% { background: var(--bg-surface); }
+}
+@media (prefers-reduced-motion: reduce) { .creator-highlight { animation: none; } }
+.creator-field-stack, .creator-lore-entry { display: grid; min-width: 0; gap: 8px; }
+.creator-lore-entry { padding: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.creator-lore-entry .ui-switch-row { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.creator-dialog .tag-chip { min-width: 0; max-width: 100%; white-space: normal; }
+.creator-dialog .tag-chip > span { min-width: 0; overflow-wrap: anywhere; }
+.creator-dialog .tag-remove { flex-basis: 40px; }
+.creator-save-status { color: var(--text-secondary); font-size: 12px; margin-inline-end: auto; }
+
+@media (width < 960px) {
+  .creator-dialog.ui-dialog { inset: 0; translate: none; width: 100%; height: 100dvh; border-radius: 0; }
+  .creator-dialog > .overlay-heading { padding-top: max(8px, env(safe-area-inset-top)); }
+  .creator-dialog > .overlay-footer { padding-bottom: max(8px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  .creator-columns { display: flex; }
+  .creator-column { flex: 1; }
+  .creator-column[data-state="inactive"] { display: none; }
+  .creator-column-title { display: none; }
+  .creator-tab-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding-inline: 12px; }
+  .creator-tools, .creator-feed, .creator-composer, .creator-draft-scroll { padding-inline: 12px; }
+  .creator-draft { border-inline-start: 0; }
+  .creator-save-status { flex-basis: 100%; }
+  .creator-dialog > .overlay-footer > .button-primary { flex: 1; }
+}

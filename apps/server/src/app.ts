@@ -22,6 +22,8 @@ import type { Database } from './db/connection.js';
 import { createRepositories } from './db/repositories/index.js';
 import { liveDatabase } from './db/live.js';
 import { readEnv } from './env.js';
+import type { ActiveCreatorStreams } from './core/ai-assist/co-creator.js';
+import { aiCreatorRoutes } from './routes/ai-creator.js';
 import { aiAssistRoutes } from './routes/ai-assist.js';
 import { ttsRoutes } from './routes/tts.js';
 import { authRoutes } from './routes/auth.js';
@@ -49,6 +51,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   const repos = createRepositories(db);
   const assetRoot = join(dataDir, 'assets');
   const active: ActiveGenerations = new Map();
+  const creatorStreams: ActiveCreatorStreams = new Map();
   const summaries: ActiveSummaries = new Map();
   const adapters = createAdapters(fetcher);
   const vault = createVault(db, fetcher, background);
@@ -106,6 +109,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       if (lock?.enabled) c.res.headers.set('Cache-Control', 'no-store');
     } finally { apiRequests--; }
   });
+  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams));
   app.route('/api/ai-assist', aiAssistRoutes(repos, adapters));
   app.route('/api/vault', vaultRoutes(repos, vault));
   app.route('/api/settings/embedding', embeddingRoutes(vault));
@@ -120,8 +124,8 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     app.route('/api/auth', authRoutes(db, config.trustProxy));
   }
   app.route('/api/backup', backupRoutes(live, dataDir, async () => {
-    if (apiRequests > 1 || active.size || summaries.size) {
-      throw new ApiError(409, 'RESTORE_BUSY', 'Wait for active requests and chat generation before restoring a backup');
+    if (apiRequests > 1 || active.size || summaries.size || creatorStreams.size) {
+      throw new ApiError(409, 'RESTORE_BUSY', 'Wait for active requests and generation before restoring a backup');
     }
     quiescing = true;
     const release = () => { quiescing = false; background.resume(); };

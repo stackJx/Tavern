@@ -39,9 +39,15 @@ export function upload<T>(path: string, file: File) {
   return json<T>(path, 'POST', form);
 }
 
-type Frame = { [K in keyof ChatSseEvents]: { event: K; data: ChatSseEvents[K] } }[keyof ChatSseEvents];
+export type EventFrame<T> = { [K in keyof T & string]: { event: K; data: T[K] } }[keyof T & string];
 
-export async function consumeStream(path: string, body: unknown, signal: AbortSignal, receive: (frame: Frame) => void) {
+export function consumeStream(path: string, body: unknown, signal: AbortSignal, receive: (frame: EventFrame<ChatSseEvents>) => void) {
+  return consumeEvents<ChatSseEvents>(path, body, signal, ['start', 'reasoning', 'delta', 'done', 'error'], receive,
+    (frame) => (frame.event === 'done' && !frame.data.hasMore) || frame.event === 'error');
+}
+
+export async function consumeEvents<T>(path: string, body: unknown, signal: AbortSignal, events: (keyof T & string)[],
+  receive: (frame: EventFrame<T>) => void, terminal: (frame: EventFrame<T>) => boolean) {
   const response = await request(path, 'POST', body, signal);
   const reader = response.body?.getReader();
   if (!reader) throw new ApiError('无法读取生成流', 'STREAM_UNAVAILABLE');
@@ -54,10 +60,10 @@ export async function consumeStream(path: string, body: unknown, signal: AbortSi
 
   function dispatch() {
     if (!data.length) { event = ''; return; }
-    if (['start', 'reasoning', 'delta', 'done', 'error'].includes(event)) {
-      const frame = { event, data: JSON.parse(data.join('\n')) } as Frame;
+    if (events.some((name) => name === event)) {
+      const frame = { event, data: JSON.parse(data.join('\n')) } as EventFrame<T>;
       receive(frame);
-      if ((frame.event === 'done' && !frame.data.hasMore) || frame.event === 'error') finished = true;
+      if (terminal(frame)) finished = true;
     }
     event = '';
     data = [];
