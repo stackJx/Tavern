@@ -123,6 +123,7 @@ test('duplicates presets, merges sampler settings, manages personas and previews
     messages: [
       { content: expect.stringContaining('Bob') }, { source: 'persona', content: 'A traveler' },
       { source: 'lore_after_char', content: 'A green forest' }, { source: 'history', content: 'green' },
+      { source: 'pacing_control', role: 'system', content: expect.stringContaining('Bob') },
     ],
   });
   expect(repos.chats.listMessages(createdChat.id)).toEqual([]);

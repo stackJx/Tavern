@@ -1,9 +1,21 @@
-import type { BatchDeleteResult, Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PromptPreview, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
+import type { BatchDeleteResult, Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PacingConfig, PromptPreview, RegenerateHint, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
 import { chatDisplay } from './player-display';
 import { apiPath, consumeStream, json, segment } from './client';
 
 const path = (id: string) => '/chats/' + segment(id);
-export type ChatPatch = Omit<Partial<Chat>, 'memory_config' | 'visual_config' | 'group_config' | 'vault_config'> & { memory_config?: Partial<MemoryConfig>; visual_config?: Partial<VisualConfig>; group_config?: Partial<GroupConfig>; vault_config?: Partial<ChatVaultConfig> };
+export type ChatPatch = Omit<Partial<Chat>, 'memory_config' | 'visual_config' | 'group_config' | 'vault_config' | 'pacing_config'> & {
+  memory_config?: Partial<MemoryConfig>;
+  visual_config?: Partial<VisualConfig>;
+  group_config?: Partial<GroupConfig>;
+  vault_config?: Partial<ChatVaultConfig>;
+  pacing_config?: Partial<PacingConfig>;
+};
+export type ChatStreamInput = StreamRequest | {
+  mode: 'regenerate';
+  targetMessageId?: string;
+  strategy?: 'auto' | 'swipe' | 'branch';
+  hint?: RegenerateHint;
+};
 const memory = (id: string) => path(id) + '/memory';
 const messages = (id: string) => path(id) + '/messages';
 export const chatsApi = {
@@ -48,7 +60,7 @@ export const chatsApi = {
   abortMemory: (id: string) => json<{ ok: boolean; aborted: boolean }>(memory(id) + '/abort', 'POST'),
   preview: (id: string, draftUserMessage?: string, signal?: AbortSignal) =>
     json<PromptPreview>(path(id) + '/preview-prompt', 'POST', { draftUserMessage }, signal),
-  stream: (id: string, input: StreamRequest | { mode: 'regenerate'; targetMessageId?: string }, signal: AbortSignal, receive: Parameters<typeof consumeStream>[3]) =>
+  stream: (id: string, input: ChatStreamInput, signal: AbortSignal, receive: Parameters<typeof consumeStream>[3]) =>
     consumeStream(messages(id) + '/stream', input, signal, receive),
   abort: (id: string) => json<{ aborted: boolean }>(messages(id) + '/abort', 'POST'),
 };

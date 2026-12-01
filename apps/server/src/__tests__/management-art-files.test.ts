@@ -24,7 +24,7 @@ test('v9 upgrades in place and v10 backup stages the new columns and nested pict
     run(db, 'DELETE FROM schema_migrations WHERE version = ?', 10);
     migrate(db);
     migrate(db);
-    expect(schemaVersion).toBe(11);
+    expect(schemaVersion).toBe(12);
     expect(one(db, 'SELECT name FROM schema_migrations WHERE version = 10')?.name).toBe('management_and_world_character_art');
     expect(createRepositories(db).lorebooks.get(book.id)).toMatchObject({ name: book.name, assets: [], cover_path: null });
     const root = join(folder, 'assets');

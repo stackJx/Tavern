@@ -91,6 +91,24 @@ export const visualConfigSchema = z.object({
 export type VisualConfig = z.infer<typeof visualConfigSchema>;
 
 export const chatModeSchema = z.enum(['single', 'group']);
+export const replyLengthSchema = z.enum(['short', 'medium', 'long', 'auto']);
+export const pacingModeSchema = z.enum(['beat', 'balanced', 'story', 'off']);
+export const regenerateHintSchema = z.enum(['shorter', 'slower', 'more_detail']);
+
+export const pacingConfigSchema = z.object({
+  pacing_mode: pacingModeSchema.default('beat'),
+  reply_length: replyLengthSchema.default('medium'),
+  anti_godmodding: z.boolean().default(true),
+  auto_stop_sequences: z.boolean().default(true),
+  trim_incomplete: z.boolean().default(true),
+  soft_max_tokens: z.int().min(120).max(4096).nullable().default(null),
+  vn_paragraph_paging: z.boolean().default(true),
+});
+export type ReplyLength = z.infer<typeof replyLengthSchema>;
+export type PacingMode = z.infer<typeof pacingModeSchema>;
+export type RegenerateHint = z.infer<typeof regenerateHintSchema>;
+export type PacingConfig = z.infer<typeof pacingConfigSchema>;
+
 export const groupConfigSchema = z.object({
   activation_strategy: z.enum(['round_robin', 'random', 'manual']).default('round_robin'),
   allow_self_reply: z.boolean().default(false),
@@ -112,6 +130,7 @@ export const chatInputSchema = z.object({
   chat_mode: chatModeSchema.default('single'),
   group_config: groupConfigSchema.default(() => groupConfigSchema.parse({})),
   memory_config: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
+  pacing_config: pacingConfigSchema.default(() => pacingConfigSchema.parse({})),
   state_enabled: z.boolean().nullable().default(null),
   visual_config: visualConfigSchema.default(() => visualConfigSchema.parse({})),
   character_id: idSchema,
@@ -149,7 +168,7 @@ export const messageSchema = z.object({
 export const streamRequestSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('send'), content: z.string().refine((content) => content.trim().length > 0), parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional() }),
   z.object({ mode: z.literal('group_next'), speakerCharacterId: idSchema.optional() }),
-  z.object({ mode: z.literal('regenerate'), targetMessageId: idSchema.optional(), strategy: z.enum(['auto', 'swipe', 'branch']).default('auto') }),
+  z.object({ mode: z.literal('regenerate'), targetMessageId: idSchema.optional(), strategy: z.enum(['auto', 'swipe', 'branch']).default('auto'), hint: regenerateHintSchema.optional() }),
   z.object({ mode: z.literal('continue') }),
 ]);
 export const usageSchema = z.object({
@@ -161,6 +180,7 @@ export const swipeMetaSchema = z.object({
   reasoning: z.string().optional(), model: z.string().optional(),
   status: z.enum(['completed', 'aborted', 'error']).optional(), usage: usageSchema.optional(),
   finishReason: z.string().optional(), createdAt: z.string().optional(),
+  trimmed: z.boolean().optional(),
 });
 export type SwipeMetaItem = z.infer<typeof swipeMetaSchema>;
 export interface MemoryHint {
@@ -191,7 +211,7 @@ export interface ChatSseEvents {
 
 export const promptPreviewRequestSchema = z.object({ draftUserMessage: z.string().optional() });
 export type PromptMessage = { role: Role; content: string };
-export type PromptSource = PromptBlock['identifier'] | 'history' | 'lore_at_depth' | 'author_note' | 'state_context' | 'group_cast' | 'memory_vault' | 'prompt_shield';
+export type PromptSource = PromptBlock['identifier'] | 'history' | 'lore_at_depth' | 'author_note' | 'state_context' | 'group_cast' | 'memory_vault' | 'pacing_control' | 'prompt_shield';
 export type InspectedMessage = PromptMessage & { source: PromptSource; tokens: number };
 export interface PromptPreview {
   messages: InspectedMessage[];

@@ -4,6 +4,7 @@ import type { StreamChatParams, LLMProviderAdapter } from '../providers/adapter.
 import { CredentialFilter } from '../providers/credential-filter.js';
 import { parseCreatorOutput } from './creator-output.js';
 import type { CreatorOutput } from './creator-output.js';
+import { characterCraftGuidelines, loreEntryCraftGuidelines, worldbookCraftGuidelines } from './craft-guidelines.js';
 import { draftTextLimit, resolveDraftMaxTokens } from './draft-budget.js';
 
 const startTag = '<tavern_draft>';
@@ -89,12 +90,27 @@ class DraftStream {
 }
 
 function creatorPrompt(session: AiCreatorSession) {
+  const craft = session.kind === 'character'
+    ? [
+        characterCraftGuidelines(session.language),
+        ...(session.with_lorebook ? [loreEntryCraftGuidelines(session.language)] : []),
+      ]
+    : [worldbookCraftGuidelines(session.language)];
+  const focusHint = session.kind === 'character'
+    ? (session.language === 'zh'
+        ? '在讨论阶段先帮助用户收拢“当下开场瞬间与核心反差”，落稿时严守 first_mes 的 2–3 段篇幅、禁替 {{user}} 行动与开放钩子规范。'
+        : 'During discussion, first help narrow down the immediate opening moment and core contrast, and enforce the 2–3 paragraph, anti-godmodding, open-hook rules when drafting first_mes.')
+    : (session.language === 'zh'
+        ? '在讨论阶段先收拢核心实体与冲突钩子，落稿时严守原子化拆分、高信噪比触发词与分层 position 规范。'
+        : 'During discussion, first narrow down distinct entities and conflict hooks, and enforce atomic entries, high-SNR keys, and accurate position layering when drafting.');
   return [
     'You are a character-card and interactive story designer. Write in ' + (session.language === 'zh' ? 'Simplified Chinese' : 'English') + '.',
     'First reply conversationally with useful ideas, questions, or a short explanation of your changes and 2–3 directions to explore.',
+    focusHint,
     'Only when the draft needs to change, append a separate line at the very end: <tavern_draft>{"patch":{"scenario":"..."},"lore_ops":[...]}</tavern_draft>.',
     'Inside the tag output JSON only, with only changed fields. For discussion alone, omit the entire tag.',
     protocol,
+    ...craft,
     session.kind === 'character'
       ? 'patch fields: name, description, personality, scenario, first_mes, alternate_greetings, tags, system_prompt, post_history_instructions.'
       : 'This is a worldbook. Only output lore_ops; do not output character fields.',

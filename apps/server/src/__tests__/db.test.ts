@@ -23,7 +23,7 @@ afterEach(() => db.close());
 test('creates the application tables and the FTS index, sets PRAGMAs and re-applies migration safely', () => {
   migrate(db);
   expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(28);
-  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(11);
+  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(12);
   expect(one(db, 'PRAGMA foreign_keys')?.foreign_keys).toBe(1);
   expect(one(db, 'PRAGMA busy_timeout')?.timeout).toBe(5000);
   expect(one(db, 'SELECT ? AS value', undefined)?.value).toBeNull();
@@ -33,7 +33,7 @@ test('seeds a preset, persona, and guide once including after deletion', () => {
   seed(db);
   seed(db);
   expect(repos.presets.list()).toHaveLength(1);
-  expect(repos.presets.getDefault()).toMatchObject({ is_default: true, sampler_params: { context_window: 32768, max_tokens: 2048 } });
+  expect(repos.presets.getDefault()).toMatchObject({ is_default: true, sampler_params: { context_window: 32768, max_tokens: 1024 } });
   expect(repos.personas.list()).toMatchObject([{ name: 'User', is_default: true }]);
   expect(repos.characters.list()).toMatchObject([{ name: 'Tavern Guide', alternate_greetings: [expect.any(String)] }]);
   repos.characters.remove(repos.characters.list()[0].id);
@@ -213,7 +213,7 @@ test('cloud bootstrap adopts v7-era data once and keeps credentials outside publ
 test('v9 upgrades a v8 database and stores ordered creator snapshots with a cascading delete', () => {
   seed(db);
   const character = repos.characters.list()[0];
-  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions; ALTER TABLE lorebooks DROP COLUMN cover_path; ALTER TABLE lorebooks DROP COLUMN assets_json; ALTER TABLE lorebook_entries DROP COLUMN image_path');
+  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions; ALTER TABLE lorebooks DROP COLUMN cover_path; ALTER TABLE lorebooks DROP COLUMN assets_json; ALTER TABLE lorebook_entries DROP COLUMN image_path; ALTER TABLE chats DROP COLUMN pacing_config_json');
   run(db, 'DELETE FROM schema_migrations WHERE version >= 9');
   migrate(db);
   migrate(db);

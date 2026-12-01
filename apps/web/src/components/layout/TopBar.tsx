@@ -1,4 +1,4 @@
-import { Ellipsis, GitBranch, Menu, Moon, PanelRight, Pencil, Sun, Theater, Trash2 } from 'lucide-react';
+import { Ellipsis, Gauge, GitBranch, Menu, Moon, PanelRight, Pencil, Sun, Theater, Trash2 } from 'lucide-react';
 import type { Chat } from '@tavern/shared';
 import { lazy, Suspense, useState } from 'react';
 import { useAction } from '../../lib/actions';
@@ -7,7 +7,8 @@ import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
 import { Avatar } from '../Avatar';
-import { Button, DropdownMenu, Tooltip } from '../ui';
+import { PacingControls } from '../chat/PacingControls';
+import { Button, Dialog, DropdownMenu, Tooltip } from '../ui';
 import { ChatModelMenu } from './ChatModelMenu';
 import { navigation } from './Sidebar';
 
@@ -20,6 +21,7 @@ export function TopBar({ desktop, onRename, onDelete }: {
   const mobile = useMedia('(max-width: 767px)');
   const player = usePlayer();
   const [treeChat, setTreeChat] = useState('');
+  const [pacingOpen, setPacingOpen] = useState(false);
   const detail = useChat((chat) => chat.detail);
   const chat = state.view === 'chats' && detail?.id === state.recordId ? detail : undefined;
   const { run, busy } = useAction();
@@ -42,6 +44,9 @@ export function TopBar({ desktop, onRename, onDelete }: {
       {chat?.has_branches && <Tooltip label="分支图">
         <Button size="icon" variant="ghost" aria-label="分支图" onClick={() => setTreeChat(chat.id)}><GitBranch /></Button>
       </Tooltip>}
+      {chat && <Tooltip label="节奏与篇幅">
+        <Button size="icon" variant="ghost" aria-label="节奏与篇幅" aria-expanded={pacingOpen} onClick={() => setPacingOpen(true)}><Gauge /></Button>
+      </Tooltip>}
       {chat && !player && <Tooltip label={theaterLabel}><Button variant="ghost" size="icon" aria-label={theaterLabel}
         aria-pressed={chat.visual_config.vn_mode} disabled={busy || generation?.id === chat.id}
         onClick={() => void run(() => patch(chat.id, { visual_config: { vn_mode: !chat.visual_config.vn_mode } }))}><Theater /></Button></Tooltip>}
@@ -58,5 +63,8 @@ export function TopBar({ desktop, onRename, onDelete }: {
     {chat?.has_branches && treeChat === chat.id && <Suspense fallback={null}>
       <BranchTreeDrawer chatId={chat.id} open close={() => setTreeChat('')} />
     </Suspense>}
+    {chat && <Dialog open={pacingOpen} onOpenChange={setPacingOpen} title="节奏与篇幅" description="调节推进节奏、回复篇幅与防抢话规则">
+      <PacingControls chat={chat} />
+    </Dialog>}
   </header>;
 }

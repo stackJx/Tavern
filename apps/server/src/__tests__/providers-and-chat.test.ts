@@ -59,7 +59,7 @@ test('OpenAI emits reasoning, deltas, usage and finishes at DONE', async () => {
   const fetcher: Fetch = async (input, init) => {
     expect(String(input)).toBe('https://provider.test/api/v1/chat/completions');
     expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${key}`);
-    expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'm', messages, stream: true, max_tokens: 2048 });
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'm', messages, stream: true, max_tokens: 1024 });
     return streamResponse(sse(openAiChunk({ reasoning_content: '思考' }))
       + sse(openAiChunk({ content: 'Hello' }, 'stop'))
       + sse({ usage: { prompt_tokens: 22, completion_tokens: 6, total_tokens: 28 } }) + sse('[DONE]'));
@@ -114,7 +114,7 @@ test('Gemini merges role parts, extracts system and emits thought, output and us
         { role: 'model', parts: [{ text: 'Opening\n\nMore' }] },
         { role: 'user', parts: [{ text: 'First\n\nSecond' }] },
       ],
-      generationConfig: { maxOutputTokens: 2048 },
+      generationConfig: { maxOutputTokens: 1024 },
     });
     return streamResponse(
       sse({ candidates: [{ content: { parts: [{ thought: true, text: 'idea' }, { text: 'story' }] } }] })

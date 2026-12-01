@@ -1,4 +1,4 @@
-import { BookOpenText, Cable, FileText, PanelRightClose, ScanText, SlidersHorizontal } from 'lucide-react';
+import { BookOpenText, Cable, FileText, Gauge, PanelRightClose, ScanText, SlidersHorizontal } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { stateEnabled } from '@tavern/shared/state-utils';
 import { tokenCounter } from '@tavern/shared/token-counter';
@@ -10,6 +10,7 @@ import { optionsFrom, roleLabels } from '../../lib/options';
 import { useCatalog } from '../../stores/catalog.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
+import { PacingControls } from '../chat/PacingControls';
 import { Field } from '../Field';
 import { Badge, Button, Collapsible, Drawer, Input, Select, Skeleton, Textarea } from '../ui';
 
@@ -64,6 +65,9 @@ function ContextFields({ chat }: { chat: ChatDetail }) {
           </form>
         </div>
       </div>
+    </Collapsible>
+    <Collapsible defaultOpen label="节奏与篇幅" icon={<Gauge size={16} aria-hidden="true" />}>
+      <PacingControls chat={chat} />
     </Collapsible>
     <Collapsible label="启用世界书" icon={<BookOpenText size={16} aria-hidden="true" />}>
       {!lorebooks.length ? <p className="muted text-sm">暂无世界书</p> : lorebooks.map((book) => <label className="check-row" key={book.id}>

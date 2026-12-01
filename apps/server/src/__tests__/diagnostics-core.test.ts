@@ -46,7 +46,7 @@ test('readEnv validates DIAGNOSTICS_RETENTION_DAYS and DIAGNOSTICS_SLOW_MS', () 
 });
 
 test('v10 upgrades in place to v11 with diagnostic_events, telemetry_metrics, and all 6 indexes', () => {
-  expect(schemaVersion).toBe(11);
+  expect(schemaVersion).toBeGreaterThanOrEqual(11);
   const repos = createRepositories(db);
   const provider = repos.providers.insert({
     ...providerInputSchema.parse({

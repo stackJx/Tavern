@@ -20,7 +20,7 @@ export const promptBlockSchema = z.object({
 export const samplerParamsSchema = z.object({
   auto_context_window: z.boolean().optional().prefault(true),
   context_window: z.int().positive().default(32768),
-  max_tokens: z.int().positive().default(2048),
+  max_tokens: z.int().positive().default(1024),
   temperature: z.number().min(0).max(2).default(0.85),
   top_p: z.number().min(0).max(1).default(0.95),
   top_k: z.int().nonnegative().optional(),
@@ -58,7 +58,7 @@ export const DEFAULT_PROMPT_BLOCKS: readonly PromptBlock[] = blockIdentifiers
     name: names[identifier],
     role: 'system',
     content: identifier === 'main'
-      ? 'Write the next reply as {{char}} in a collaborative roleplay with {{user}}. Stay in character, advance the scene naturally, and leave the user in control of their own actions and dialogue.'
+      ? 'Write the next in-character reply as {{char}} in a collaborative roleplay with {{user}}. Ground every response in observable external actions, micro-expressions, and natural spoken dialogue (show, don\'t tell). Avoid the "Rule of Three" parallel sentence cadence, cliché metaphors, and moralizing wrap-up summaries; end on an action or spoken line that stays responsive to {{user}}.'
       : '',
     enabled: true,
     injection_position: 'relative',

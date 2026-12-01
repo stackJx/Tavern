@@ -1,6 +1,7 @@
 import type { ChatDetail, Message } from '@tavern/shared';
 import { ChevronLeft, ChevronRight, FileText, RefreshCw, Square, Theater, Volume2 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import { assetUrl } from '../../api/client';
 import { useAction } from '../../lib/actions';
 import { useCatalog } from '../../stores/catalog.store';
@@ -9,9 +10,9 @@ import { speechProvider, useSpeech } from '../../stores/speech.store';
 import { Avatar } from '../Avatar';
 import { IllustrationControls, illustrationsFor } from '../illustrations/IllustrationControls';
 import { useRegexDisplay } from '../regex/use-regex-display';
-import { Button, Dialog, Tooltip } from '../ui';
+import { Badge, Button, Dialog, Tooltip } from '../ui';
 import { AmbienceControls } from './AmbienceControls';
-import { activeSpeaker, chosenPortrait, displayPath } from './chat-visuals';
+import { activeSpeaker, chosenPortrait, displayPath, splitStoryBeats } from './chat-visuals';
 import { Composer } from './Composer';
 
 const Markdown = lazy(() => import('./Markdown'));
@@ -44,6 +45,8 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   const { busy, run } = useAction();
   const [target, setTarget] = useState('');
   const [records, setRecords] = useState(false);
+  const [beatIndex, setBeatIndex] = useState(0);
+  const [showFullBeat, setShowFullBeat] = useState(false);
   const dialogue = useRef<HTMLDivElement>(null);
   const messages = chat.messages;
   const currentIndex = target ? messages.findIndex(({ id }) => id === target) : -1;
@@ -63,9 +66,54 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   const display = (message: Message, position: number) => rendered?.get(message.id) ?? prepared[position]?.content ?? message.content;
   const acting = generation?.id === chat.id;
   const streaming = acting && generation?.assistantId === current?.id;
+  const rawDisplay = current ? display(current, index) : '';
+  const beats = useMemo(() => splitStoryBeats(rawDisplay), [rawDisplay]);
+  const canPage = Boolean(!streaming && chat.pacing_config?.vn_paragraph_paging && beats.length > 1);
+  const pagingActive = canPage && !showFullBeat;
+  const safeBeat = Math.min(beatIndex, Math.max(0, beats.length - 1));
+  const isLastBeat = safeBeat >= beats.length - 1;
+  const visibleText = pagingActive ? (beats[safeBeat] ?? rawDisplay) : rawDisplay;
   const select = (i: number) => setTarget(i === messages.length - 1 ? '' : messages[i]?.id ?? '');
   const swipes = current?.swipes.length ?? 0;
-  useEffect(() => { if (dialogue.current) dialogue.current.scrollTop = 0; }, [current?.id, current?.active_swipe_index]);
+
+  useEffect(() => {
+    if (streaming) return;
+    setBeatIndex(0);
+    setShowFullBeat(false);
+  }, [current?.id, current?.active_swipe_index, rawDisplay, streaming]);
+
+  useEffect(() => {
+    if (dialogue.current) dialogue.current.scrollTop = 0;
+  }, [current?.id, current?.active_swipe_index, beatIndex, showFullBeat]);
+
+  useEffect(() => {
+    if (!pagingActive) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== ' ' && event.key !== 'ArrowRight') return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement) {
+        const tag = active.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return;
+        if (event.key === ' ' && active.closest('button, a, [role="button"], [role="menuitem"], [role="switch"]')) return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      if (safeBeat >= beats.length - 1) return;
+      event.preventDefault();
+      setBeatIndex((value) => Math.min(beats.length - 1, value + 1));
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pagingActive, safeBeat, beats.length]);
+
+  function handleDialogueClick(event: ReactMouseEvent<HTMLDivElement>) {
+    if (!pagingActive || isLastBeat) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
+    const targetNode = event.target;
+    if (targetNode instanceof Element && targetNode.closest('a, button, input, textarea, select, summary, [role="button"]')) return;
+    setBeatIndex((value) => Math.min(beats.length - 1, value + 1));
+  }
 
   return <section className="vn-workspace" aria-label="视觉小说剧场">
     <div className="vn-scene">
@@ -79,12 +127,36 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
       <div className="vn-dialogue">
         <div className="vn-dialogue-head">
           <strong className="vn-speaker">{current ? speakerName(chat, current) : chat.title}</strong>
-          {current && <span className="mono muted text-xs">{index + 1} / {messages.length}</span>}
+          <div className="vn-dialogue-meta">
+            {current?.metadata?.trimmed === true && <Badge title="已回溯至最后一个完整句末标点">已修剪尾句</Badge>}
+            {current && <span className="mono muted text-xs">{index + 1} / {messages.length}</span>}
+          </div>
         </div>
-        <div className="vn-words" ref={dialogue}>
-          {current && display(current, index) ? <Dialogue text={display(current, index)} />
+        <div className={'vn-words' + (pagingActive && !isLastBeat ? ' is-advancing' : '')} ref={dialogue} onClick={handleDialogueClick}>
+          {current && visibleText ? <Dialogue text={visibleText} />
             : <p className="muted">{streaming ? '正在生成台词…' : '输入一句话开启剧情。'}</p>}
         </div>
+        {canPage && (
+          <div className="vn-beat-bar" aria-label="分拍阅读控制">
+            {pagingActive ? <>
+              <span className="vn-beat-indicator mono text-xs">第 {safeBeat + 1} / {beats.length} 拍</span>
+              <div className="vn-beat-controls">
+                <Button size="sm" variant="ghost" disabled={safeBeat <= 0}
+                  onClick={() => setBeatIndex((value) => Math.max(0, value - 1))}>上一拍</Button>
+                <Button size="sm" variant="secondary"
+                  onClick={() => setBeatIndex((value) => (value >= beats.length - 1 ? 0 : value + 1))}>
+                  {isLastBeat ? '重看第 1 拍' : '下一拍'}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setShowFullBeat(true)}>显示全文</Button>
+              </div>
+            </> : <>
+              <span className="vn-beat-indicator mono text-xs">共 {beats.length} 拍（全文）</span>
+              <div className="vn-beat-controls">
+                <Button size="sm" variant="ghost" onClick={() => setShowFullBeat(false)}>分拍阅读</Button>
+              </div>
+            </>}
+          </div>
+        )}
         <div className="vn-actions" aria-label="剧场控制">
           <div className="vn-action-group">
             <Tooltip label="上一轮"><Button variant="ghost" size="icon" aria-label="上一轮" disabled={index <= 0}

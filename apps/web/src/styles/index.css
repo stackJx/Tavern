@@ -865,3 +865,34 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
   .diag-window-select { flex: 1 1 130px; }
   .diag-window-select .ui-select { width: 100%; }
 }
+
+/* Pacing Controls, VN Beat Paging & Preset Templates */
+.pacing-panel { min-width: 0; }
+.pacing-panel :is(.ui-select, .ui-switch-row, .ui-input, .ui-button) { min-height: 40px; min-width: 0; }
+.pacing-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.pacing-token-row .ui-input { flex: 1 1 140px; min-width: 0; }
+
+.vn-dialogue-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.vn-words.is-advancing { cursor: pointer; }
+.vn-beat-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px;
+  padding-top: 6px; border-top: 1px solid var(--border-subtle); min-width: 0;
+}
+.vn-beat-indicator { color: var(--text-secondary); white-space: nowrap; }
+.vn-beat-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.vn-beat-controls .ui-button { min-height: 40px; min-width: 40px; }
+
+.preset-template-list { display: grid; gap: 10px; min-width: 0; }
+.preset-template-card {
+  display: grid; gap: 6px; width: 100%; min-width: 0; min-height: 44px; padding: 12px 14px;
+  border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated);
+  color: var(--text-primary); text-align: left; cursor: pointer;
+  transition: border-color var(--duration) ease-out, background var(--duration) ease-out;
+}
+.preset-template-card:hover:not(:disabled) { border-color: var(--accent); background: var(--bg-hover); }
+.preset-template-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.preset-template-card:disabled { opacity: .55; cursor: not-allowed; }
+.preset-template-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; min-width: 0; }
+.preset-template-head strong { font-size: 14px; font-weight: 650; }
+.preset-template-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.preset-template-desc { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }

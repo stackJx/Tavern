@@ -90,7 +90,7 @@ export function chatTree(messages: Message[], savedLeaf: string | null) {
   };
 }
 
-const mirrored = ['reasoning', 'model', 'status', 'usage', 'finishReason'] as const;
+const mirrored = ['reasoning', 'model', 'status', 'usage', 'finishReason', 'trimmed'] as const;
 function swipeItem(raw: unknown): SwipeMetaItem {
   const item = swipeMetaSchema.safeParse(raw);
   return item.success ? item.data : {};
@@ -121,6 +121,6 @@ export function mirrorSwipe(base: Message['metadata'], index: number, meta: Reco
 }
 
 export function updateSwipeMeta(existing: SwipeMetaItem, metadata: Message['metadata']) {
-  const { reasoning, model, status, usage, finishReason } = swipeItem(metadata);
-  return { ...existing, reasoning, model, status, usage, finishReason };
+  const { reasoning, model, status, usage, finishReason, trimmed } = swipeItem(metadata);
+  return { ...existing, reasoning, model, status, usage, finishReason, trimmed };
 }

@@ -59,3 +59,68 @@ export function displayPath(chat: ChatDetail) {
     return message.role === 'assistant' && hide ? { ...message, content: stripStateBlock(message.content) } : message;
   });
 }
+
+const fenceOpening = (line: string) => line.trimStart().match(/^(`{3,}|~{3,})/);
+
+function isIsolatedPunctuation(fragment: string): boolean {
+  const compact = fragment.replace(/\s+/g, '');
+  return compact.length > 0 && compact.length < 4 && !/[\p{L}\p{N}]/u.test(compact);
+}
+
+/** Split narrative markdown into paragraph beats without breaking fenced code blocks. */
+export function splitStoryBeats(markdown: string): string[] {
+  const normalized = markdown.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const rawBeats: string[] = [];
+  let current: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLength = 0;
+
+  for (const line of normalized.split('\n')) {
+    const trimmed = line.trimStart();
+    if (fenceChar === null) {
+      const match = fenceOpening(line);
+      if (match) {
+        fenceChar = match[1][0] as '`' | '~';
+        fenceLength = match[1].length;
+      }
+    } else {
+      const closing = trimmed.match(/^([`~]+)\s*$/);
+      if (closing && closing[1][0] === fenceChar && closing[1].length >= fenceLength) {
+        fenceChar = null;
+        fenceLength = 0;
+      }
+    }
+
+    if (fenceChar === null && line.trim() === '') {
+      if (current.length > 0) {
+        rawBeats.push(current.join('\n').trim());
+        current = [];
+      }
+      continue;
+    }
+
+    current.push(line);
+  }
+
+  if (current.length > 0) {
+    rawBeats.push(current.join('\n').trim());
+  }
+
+  const beats: string[] = [];
+  for (const part of rawBeats) {
+    if (!part) continue;
+    if (beats.length > 0 && isIsolatedPunctuation(part)) {
+      const compact = part.replace(/\s+/g, '');
+      const prev = beats[beats.length - 1];
+      const endsWithFence = /(?:^|\n)\s*(?:`{3,}|~{3,})\s*$/.test(prev);
+      const isRuleOrMarker = /^(?:[-*_]{3,}|#{1,6})$/.test(compact);
+      beats[beats.length - 1] = endsWithFence || isRuleOrMarker ? `${prev}\n\n${part}` : `${prev}${part}`;
+      continue;
+    }
+    beats.push(part);
+  }
+
+  return beats;
+}

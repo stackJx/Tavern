@@ -1,8 +1,8 @@
-import type { ChatDetail, MemoryHint, Message, StreamRequest } from '@tavern/shared';
+import type { ChatDetail, MemoryHint, Message } from '@tavern/shared';
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { chatsApi } from '../api/chats';
-import type { ChatPatch } from '../api/chats';
+import type { ChatPatch, ChatStreamInput } from '../api/chats';
 import { ApiError } from '../api/client';
 import { reportError } from '../lib/actions';
 import { useAccount } from './account.store';
@@ -28,7 +28,7 @@ interface ChatState {
   setDetail: (chat: ChatDetail) => void;
   patch: (id: string, patch: ChatPatch) => Promise<void>;
   edit: (id: string, message: string, patch: { content: string } | { greetingIndex: number }) => Promise<void>;
-  generate: (id: string, input: StreamRequest | { mode: 'regenerate'; targetMessageId?: string }) => Promise<void>;
+  generate: (id: string, input: ChatStreamInput) => Promise<void>;
   stop: () => Promise<void>;
 }
 

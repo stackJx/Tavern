@@ -57,8 +57,12 @@ export function sanitizeMessageForPlayer(message: Message, hideReasoning: boolea
   const allowed = (source: unknown): SwipeMetaItem => {
     const parsed = swipeMetaSchema.safeParse(source);
     if (!parsed.success) return {};
-    const { model, status, usage, createdAt, reasoning } = parsed.data;
-    return { model, status, usage, createdAt, ...(!hideReasoning && { reasoning }) };
+    const { model, status, usage, createdAt, reasoning, trimmed } = parsed.data;
+    return {
+      model, status, usage, createdAt,
+      ...(!hideReasoning && { reasoning }),
+      ...(typeof trimmed === 'boolean' && { trimmed }),
+    };
   };
   const map = typeof metadata.swipeMeta === 'object' && metadata.swipeMeta && !Array.isArray(metadata.swipeMeta)
     ? Object.fromEntries(Object.entries(metadata.swipeMeta).filter(([key]) => /^\d+$/.test(key)).map(([key, value]) => [key, allowed(value)]))
@@ -78,6 +82,7 @@ export function sanitizeChatForPlayer(chat: Chat) {
   return {
     id: chat.id, title: chat.title, character_id: chat.character_id, persona_id: chat.persona_id,
     provider_id: chat.provider_id, model_override: chat.model_override, chat_mode: chat.chat_mode, group_config: chat.group_config,
+    pacing_config: chat.pacing_config,
     active_leaf_message_id: chat.active_leaf_message_id, created_at: chat.created_at, updated_at: chat.updated_at,
   };
 }

@@ -1,5 +1,6 @@
-import { Copy, Ellipsis, Plus, Save, SlidersHorizontal, Star, Trash2, Upload } from 'lucide-react';
-import type { Preset, PromptBlock } from '@tavern/shared';
+import { Copy, Ellipsis, Plus, Save, SlidersHorizontal, Sparkles, Star, Trash2, Upload } from 'lucide-react';
+import { PRESET_TEMPLATES } from '@tavern/shared';
+import type { Preset, PresetTemplate, PromptBlock } from '@tavern/shared';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { presetsApi } from '../../api/presets';
@@ -11,7 +12,7 @@ import { useUI } from '../../stores/ui.store';
 import { Field } from '../Field';
 import { FileButton } from '../FileButton';
 import { ViewHeading } from '../ViewHeading';
-import { Button, Collapsible, ConfirmDialog, Dialog, DropdownMenu, EmptyState, Input, Select, Skeleton, Textarea } from '../ui';
+import { Badge, Button, Collapsible, ConfirmDialog, Dialog, DropdownMenu, EmptyState, Input, Select, Skeleton, Textarea } from '../ui';
 import type { Confirm } from '../ui';
 import { BlockListEditor } from './BlockListEditor';
 import { SamplerForm } from './SamplerForm';
@@ -141,14 +142,35 @@ function PresetEditor({ preset, presets, select }: { preset: Preset; presets: Pr
   </>;
 }
 
+const templateTags: Record<string, readonly string[]> = {
+  immersive_beat: ['推荐默认', '2–3 段单拍', 'max 1024'],
+  brisk_dialogue: ['快节奏对话', '1–2 段', 'max 512'],
+  anti_slop_concise: ['去 AI 味', '硬核白描', 'max 850'],
+  literary_slow_burn: ['文学慢热', '3–5 段', 'max 1600'],
+};
+
 export default function PresetManager({ id }: { id: string }) {
   const { presets, refresh } = useCatalog();
   const navigate = useUI((state) => state.navigate);
   const [creating, setCreating] = useState(false);
+  const [pickingTemplate, setPickingTemplate] = useState(false);
   const [name, setName] = useState('');
   const action = useAction();
   const preset = presets?.find((preset) => preset.id === id) ?? presets?.[0];
   const select = (id?: string) => navigate('presets', id);
+  const createFromTemplate = (template: PresetTemplate) => void action.run(async () => {
+    const created = await presetsApi.create({
+      name: template.name,
+      description: template.description,
+      prompt_blocks: template.prompt_blocks,
+      sampler_params: template.sampler_params,
+      is_protected: template.is_protected,
+      is_default: false,
+    });
+    await refresh('presets');
+    setPickingTemplate(false);
+    select(created.id);
+  }, '已从模板创建预设');
   return <div className="view-scroll">
     <div className="view-container preset-view">
       <ViewHeading title="提示词预设" actions={<>
@@ -157,11 +179,36 @@ export default function PresetManager({ id }: { id: string }) {
           await refresh('presets');
           select(imported.id);
         }, '预设已导入')}><Upload />导入 JSON</FileButton>
+        <Button variant="secondary" disabled={action.busy} onClick={() => setPickingTemplate(true)}><Sparkles />从模板新建</Button>
         <Button onClick={() => { setName(''); setCreating(true); }}><Plus />新建预设</Button>
       </>} />
       {!presets ? <Skeleton lines={6} /> : !preset ? <EmptyState icon={<SlidersHorizontal />} title="还没有预设" action={<Button onClick={() => setCreating(true)}>新建预设</Button>} />
         : <PresetEditor key={preset.id} preset={preset} select={select} presets={presets} />}
     </div>
+    <Dialog open={pickingTemplate} onOpenChange={setPickingTemplate} title="从模板新建预设" description="选择内置节奏与文风模板，创建后可继续微调。">
+      <div className="preset-template-list">
+        {PRESET_TEMPLATES.map((template) => {
+          const tags = templateTags[template.id] ?? [`max ${template.sampler_params.max_tokens}`];
+          return (
+            <button
+              key={template.id}
+              type="button"
+              className="preset-template-card"
+              disabled={action.busy}
+              onClick={() => createFromTemplate(template)}
+            >
+              <div className="preset-template-head">
+                <strong>{template.name}</strong>
+                <div className="preset-template-tags">
+                  {tags.map((tag) => <Badge key={tag} variant={tag === '推荐默认' ? 'accent' : 'default'}>{tag}</Badge>)}
+                </div>
+              </div>
+              <p className="preset-template-desc">{template.description}</p>
+            </button>
+          );
+        })}
+      </div>
+    </Dialog>
     <Dialog open={creating} onOpenChange={setCreating} title="新建预设">
       <form className="stack" onSubmit={(event) => {
         event.preventDefault();

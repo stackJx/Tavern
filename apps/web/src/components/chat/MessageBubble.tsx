@@ -1,4 +1,4 @@
-import { BookMarked, Brain, ChevronLeft, ChevronRight, Copy, Ellipsis, GitBranch, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2 } from 'lucide-react';
+import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { ChatDetail, Message } from '@tavern/shared';
 import { chatsApi } from '../../api/chats';
@@ -61,6 +61,7 @@ export function MessageBubble({ chat, message, displayContent = message.content,
       <strong>{name}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       {swipes > 1 && model && <Badge className="message-model" title={model}>{model}</Badge>}
       {flowing && <Badge variant="accent">生成中</Badge>}
+      {message.metadata.trimmed === true && <Badge title="已回溯至最后一个完整句末标点">已修剪尾句</Badge>}
       {message.metadata.status === 'aborted' && <Badge>已停止</Badge>}
       {message.metadata.status === 'error' && <Badge variant="warning">生成中断</Badge>}
     </div>
@@ -108,6 +109,11 @@ export function MessageBubble({ chat, message, displayContent = message.content,
         title: '删除这段剧情？', description: '此消息和由它延伸的后代消息都会删除。', action: remove,
       })}><Scissors /></Button></Tooltip>
       <DropdownMenu trigger={<Button variant="ghost" size="icon" aria-label="更多消息操作" disabled={acting}><Ellipsis /></Button>} items={[
+        ...(isAssistant && chat.provider && chat.model ? [
+          { label: '精简重写（更短）', icon: <Minimize2 size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'shorter' }) },
+          { label: '放慢一拍重写', icon: <Clock size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'slower' }) },
+          { label: '展开细节重写', icon: <Maximize2 size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'more_detail' }) },
+        ] : []),
         ...(!player ? [{ label: '收藏为永久回忆', icon: <BookMarked size={15} />, select: () => setRemember(true) }] : []),
         { label: '从此处另存为新会话', icon: <Copy size={15} />, select: () => void run(async () => {
           const copy = await chatsApi.cloneBranch(chat.id, message.id);

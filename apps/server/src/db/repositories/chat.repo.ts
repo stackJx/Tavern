@@ -12,7 +12,14 @@ import { messageStateRepository } from './message-state.repo.js';
 import { records } from './record.js';
 
 export function chatRepository(db: Database) {
-  const storage = records(db, 'chats', chatSchema, { json: { active_lorebook_ids: [], memory_config: {}, visual_config: {}, group_config: {}, vault_config: {} }, nullableBooleans: ['state_enabled'], ownerScoped: true });
+  const storage = records(db, 'chats', chatSchema, {
+    json: {
+      active_lorebook_ids: [], memory_config: {}, visual_config: {}, group_config: {}, vault_config: {},
+      pacing_config: {},
+    },
+    nullableBooleans: ['state_enabled'],
+    ownerScoped: true,
+  });
   const participants = chatParticipantRepository(db);
   const states = messageStateRepository(db);
   const illustrations = illustrationRepository(db);

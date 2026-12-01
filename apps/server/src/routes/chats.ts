@@ -3,7 +3,7 @@ import {
   branchCloneSchema, branchSwitchSchema, swipeSwitchSchema, chatCreateSchema, chatInputSchema, messageEditSchema, promptPreviewRequestSchema, streamRequestSchema,
 } from '@tavern/shared';
 import type {
-  Character, Chat, ChatDetail, ChatSseEvents, LorebookWithEntries, Message, MessageState, Persona, PromptMessage, Usage,
+  Character, Chat, ChatDetail, ChatSseEvents, LorebookWithEntries, Message, MessageState, Persona, PromptMessage, RegenerateHint, Usage,
 } from '@tavern/shared';
 import { z } from 'zod';
 import { Hono } from 'hono';
@@ -14,7 +14,9 @@ import type { ActiveSummaries } from '../core/memory/index.js';
 import { safeAssetPath } from '../core/card-parser/charx.js';
 import { mediaType } from '../core/card-parser/media.js';
 import { exportChat, parseSillyTavernChat } from '../core/chat-transfer/index.js';
-import { assemblePromptWithRegex, resolveMacros } from '../core/prompt/index.js';
+import {
+  assemblePromptWithRegex, buildPacingDirective, buildStopSequences, resolveEffectiveMaxTokens, resolveMacros, trimIncompleteSentence,
+} from '../core/prompt/index.js';
 import { runRegex } from '../core/regex/runner.js';
 import type { Accounts } from '../core/cloud/accounts.js';
 import { audit } from '../core/cloud/quota.js';
@@ -179,7 +181,13 @@ export function chatRoutes(
     swipe_index = message.active_swipe_index) => chats.states.save({
     ...snapshot, chat_id: message.chat_id, message_id: message.id, swipe_index,
   });
-  async function promptFor(chat: Chat, path: Message[], draft?: PromptMessage, context = contextForChat(repos, chat, focus(chat, path))) {
+  async function promptFor(
+    chat: Chat,
+    path: Message[],
+    draft?: PromptMessage,
+    context = contextForChat(repos, chat, focus(chat, path)),
+    regenerateHint?: RegenerateHint,
+  ) {
     if (!context.preset) return;
     const { activeMemory, coveredIndex } = resolveActiveMemory(path, chats.memories.list(chat.id));
     const config = context.character.state_config;
@@ -193,6 +201,10 @@ export function chatRoutes(
       ...context, preset: context.preset, chat, history: draft ? [...history, draft] : history,
       memory: isPlayer() ? null : activeMemory, coveredIndex, stateContext, vault: recalled,
       secrecy: isPlayer() && hasPrivatePrompt(context) ? secrecyInstruction : undefined,
+      pacingDirective: buildPacingDirective(chat.pacing_config, {
+        isGroup: chat.chat_mode === 'group',
+        regenerateHint,
+      }),
       group: chat.chat_mode === 'group' ? {
         cast: groupCast(context.character.id, membersFor(repos, chat)),
         speakerNames: path.map((message) => speakerName(repos, chat, message)),
@@ -272,7 +284,7 @@ export function chatRoutes(
     })
     .post('/', async (c) => {
       const input = selectPlayerFields(await readObject(c), ['title', 'character_id', 'persona_id', 'provider_id', 'model_override',
-        'greetingIndex', 'chat_mode', 'participant_ids']);
+        'greetingIndex', 'chat_mode', 'participant_ids', 'pacing_config']);
       const { title, greetingIndex, participant_ids, character_id, ...config } = parse(chatCreateSchema, input);
       const group = config.chat_mode === 'group';
       const ids = [...new Set(participant_ids)];
@@ -432,7 +444,7 @@ export function chatRoutes(
     .patch('/:chatId', async (c) => {
       const id = c.req.param('chatId');
       const raw = await readObject(c);
-      const input = selectPlayerFields(raw, ['title', 'persona_id', 'provider_id', 'model_override']);
+      const input = selectPlayerFields(raw, ['title', 'persona_id', 'provider_id', 'model_override', 'pacing_config']);
       requireIdle(active, id);
       const existing = get(id);
       if (isPlayer() && typeof raw.persona_id === 'string') requireFound(personas.get(raw.persona_id), 'Persona');
@@ -448,8 +460,12 @@ export function chatRoutes(
       const group = input.group_config;
       const group_config = group && typeof group === 'object' && !Array.isArray(group)
         ? { ...existing.group_config, ...group } : group === undefined ? existing.group_config : group;
+      const pacing = input.pacing_config;
+      const pacing_config = pacing && typeof pacing === 'object' && !Array.isArray(pacing)
+        ? { ...existing.pacing_config, ...pacing } : pacing === undefined ? existing.pacing_config : pacing;
       const { character_id: _character, ...fields } = parse(chatInputSchema, {
-        ...existing, ...input, character_id: existing.character_id, chat_mode: existing.chat_mode, memory_config, visual_config, group_config, vault_config,
+        ...existing, ...input, character_id: existing.character_id, chat_mode: existing.chat_mode,
+        memory_config, visual_config, group_config, vault_config, pacing_config,
       });
       if (isPlayer() && ('provider_id' in input || 'model_override' in input)) {
         const chosen = requirePlayerModel(repos, fields.provider_id,
@@ -637,6 +653,7 @@ export function chatRoutes(
       const player = isPlayer();
       if (player && draft && draft.content.length > 16_000) throw new ApiError(400, 'MESSAGE_TOO_LONG', 'Message is too long');
       const refused = player && Boolean(draft && blockedPromptInput(draft.content));
+      const regenerateHint = input.mode === 'regenerate' ? input.hint : undefined;
       async function prepareReply(path: Message[], speaker: string, draft?: PromptMessage, continuation?: Message, previous?: Message[]) {
         const context = contextForChat(repos, chat, speaker);
         const { provider, preset, model } = context;
@@ -646,7 +663,25 @@ export function chatRoutes(
         const settling = !player && stateConfig.fields.length > 0 && stateEnabled(stateConfig, chat.state_enabled);
         const inherited = settling ? pathState(chat, previous ?? path, speaker) : undefined;
         const baseState = settling ? initialState(stateConfig, inherited?.state) : undefined;
-        const preview = (await promptFor(chat, path, draft, context))!;
+        const turnHint = !continuation ? regenerateHint : undefined;
+        const preview = (await promptFor(chat, path, draft, context, turnHint))!;
+        const effectiveMaxTokens = resolveEffectiveMaxTokens({
+          baseMaxTokens: preview.stats.maxResponseTokens,
+          pacing: chat.pacing_config,
+          modelInfo: context.modelInfo,
+          stateEnabled: settling,
+          regenerateHint: turnHint,
+        });
+        const otherGroupNames = group
+          ? membersFor(repos, chat).filter((member) => member.character_id !== speaker).map((member) => member.character.name)
+          : [];
+        const stopSequences = buildStopSequences({
+          baseStops: preset.sampler_params.stop_sequences,
+          pacing: chat.pacing_config,
+          userName: context.persona?.name ?? 'User',
+          otherGroupNames,
+          maxStops: 4,
+        });
         const upstreamMessages: PromptMessage[] = preview.messages.map(({ role, content }) => ({ role, content }));
         if (continuation) {
           const lastHistory = preview.messages.findLast((message) => message.source === 'history');
@@ -669,6 +704,7 @@ export function chatRoutes(
         const guard = protectedTurn && !refused ? guardFor(context, preview, cast.filter(({ id }) => id !== speaker)) : undefined;
         return {
           context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, guard,
+          effectiveMaxTokens, stopSequences,
           modelName: redactKey(model, provider.api_key), speaker,
         };
       }
@@ -727,7 +763,7 @@ export function chatRoutes(
           };
 
           async function runTurn(prepared: typeof first, turn: typeof started & { strategy?: 'swipe' | 'branch' }, more: boolean) {
-            const { context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, modelName, guard } = prepared;
+            const { context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, modelName, guard, effectiveMaxTokens, stopSequences } = prepared;
             lastProviderType = provider.type;
             lastModel = model;
             let content = turn.assistant.content;
@@ -738,7 +774,7 @@ export function chatRoutes(
             let failure: ChatSseEvents['error'] | undefined;
             let failureStack: string | null = null;
             const inputTokens = reservation ? estimate(upstreamMessages) : 0;
-            const maxTokens = Math.min(preview.stats.maxResponseTokens, refused ? Infinity : reservation?.allowance(inputTokens) ?? Infinity);
+            const maxTokens = Math.min(effectiveMaxTokens, refused ? Infinity : reservation?.allowance(inputTokens) ?? Infinity);
             let requested = false;
             let replaced = false;
             const hideReasoning = hide(chat, turn.assistant);
@@ -771,7 +807,7 @@ export function chatRoutes(
                 const adapter = adapters[provider.type];
                 requested = true;
                 for await (const event of adapter.streamChat({
-                  provider, model, messages: upstreamMessages, sampler: { ...preset.sampler_params, context_window: preview.stats.contextWindow, max_tokens: maxTokens }, signal,
+                  provider, model, messages: upstreamMessages, sampler: { ...preset.sampler_params, context_window: preview.stats.contextWindow, max_tokens: maxTokens, stop_sequences: stopSequences }, signal,
                 })) {
                   controller.signal.throwIfAborted();
                   if (event.type === 'delta' || event.type === 'reasoning') {
@@ -817,6 +853,15 @@ export function chatRoutes(
             const trailingVisible = replaced ? '' : inspect(trailingContent) + (guard?.flush() ?? '');
             if (replaced) { content = safeDialogue; reasoning = ''; failure = undefined; }
             const status = controller.signal.aborted ? 'aborted' : failure ? 'error' : 'completed';
+            let wasTrimmed = false;
+            const cutByLengthOrStop = Boolean(finishReason && /^(length|max_tokens|max_output_tokens|stop_sequence)$/i.test(finishReason));
+            if (!replaced && status === 'completed' && chat.pacing_config.trim_incomplete && cutByLengthOrStop) {
+              const trimmedResult = trimIncompleteSentence(content);
+              if (trimmedResult.trimmed) {
+                content = trimmedResult.content;
+                wasTrimmed = true;
+              }
+            }
             let message: Message | undefined;
             let state: MessageState | undefined;
             let memoryHint: ChatSseEvents['done']['memoryHint'];
@@ -824,6 +869,7 @@ export function chatRoutes(
               const metadata = {
                 ...turn.assistant.metadata, model: modelName, status,
                 reasoning: hideReasoning ? undefined : reasoning,
+                trimmed: wasTrimmed ? true : undefined,
                 ...(usage ? { usage } : {}), ...(finishReason ? { finishReason } : {}),
               };
               message = transaction(db, () => {

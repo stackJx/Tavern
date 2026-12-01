@@ -496,7 +496,11 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_metrics_created_at ON telemetry_metrics
 CREATE INDEX IF NOT EXISTS idx_telemetry_metrics_kind_name ON telemetry_metrics(kind, name, created_at DESC);
 `;
 
-export const schemaVersion = 11;
+const pacingSql = `
+ALTER TABLE chats ADD COLUMN pacing_config_json TEXT NOT NULL DEFAULT '{}';
+`;
+
+export const schemaVersion = 12;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -544,6 +548,10 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 11)) {
       db.exec(diagnosticsSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 11, 'diagnostics_and_telemetry', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 12)) {
+      db.exec(pacingSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 12, 'pacing_and_prompt_quality', new Date().toISOString());
     }
   });
 }

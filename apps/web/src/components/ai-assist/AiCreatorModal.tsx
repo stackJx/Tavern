@@ -18,9 +18,9 @@ type Props = { close: () => void } & (
   | { mode: 'lorebook'; bookId: string; onImport: () => Promise<void> }
 );
 type LiveTurn = { input: string; text: string; reasoning: string; updating: boolean; started: boolean };
-const initialSuggestions = ['生成初稿', '先聊聊角色定位', '先搭世界观再写人设'];
-const suggestions = ['扩写故事背景', '增加性格反差与弱点', '重写更有画面感的开场白', '补充 3 条配套世界书'];
-const loreSuggestions = ['生成初稿', '先搭世界观再写词条', '补充 3 条地点与势力词条'];
+const initialSuggestions = ['生成高质量初稿', '先聊聊角色定位与反差', '先搭世界观再写人设'];
+const suggestions = ['重写开场白（单拍+禁抢话）', '删掉 AI 套话，语言更自然', '增加性格反差与可表演细节', '补充 3 条高命中世界书词条'];
+const loreSuggestions = ['生成世界观初稿', '拆分过长词条并精炼触发词', '补充 3 条地点与冲突钩子词条'];
 const whenUpdated = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const detail = (session: AiCreatorSession, turns: AiCreatorTurn[]): AiCreatorSessionDetail => ({ ...session, turns });
 const missingLoreFields = '请先补齐词条名称、关键词和正文，或移除未完成的词条。';

@@ -22,6 +22,7 @@ interface AssemblyInput {
   coveredIndex?: number;
   history: readonly PromptMessage[];
   lorebooks: readonly LorebookWithEntries[];
+  pacingDirective?: string;
   counter?: TokenCounter;
   modelInfo?: ProviderModelInfo;
   now?: Date;
@@ -136,6 +137,10 @@ export function assemblePrompt(input: AssemblyInput): PromptPreview {
     const rendered = value === undefined ? undefined : render(value);
     const content = block.content.trim() ? render(block.content, rendered) : rendered ?? '';
     if (content.trim()) blocks.push(createMessage(block.role, content, source));
+  }
+
+  if (input.pacingDirective?.trim()) {
+    addDepth('system', input.pacingDirective, 'pacing_control', 0);
   }
 
   // Preserve depth injections at their usual position if the history slot is disabled.

@@ -114,7 +114,7 @@ function validate(db: Database, current = false) {
   if (Number(one(db, 'SELECT MAX(version) AS latest FROM schema_migrations')?.latest) > schemaVersion) throw new Error('Backup schema is newer than this app');
   if (current) {
     db.prepare('SELECT id, parent_id, swipes_json, metadata_json, speaker_character_id FROM messages LIMIT 0');
-    db.prepare('SELECT id, memory_config_json, visual_config_json, active_leaf_message_id, chat_mode, group_config_json, vault_config_json, owner_user_id FROM chats LIMIT 0');
+    db.prepare('SELECT id, memory_config_json, visual_config_json, active_leaf_message_id, chat_mode, group_config_json, vault_config_json, owner_user_id, pacing_config_json FROM chats LIMIT 0');
     db.prepare('SELECT id, api_key, extra_headers_json, models_meta_json FROM providers LIMIT 0');
     db.prepare('SELECT key, value_json FROM app_settings LIMIT 0');
     db.prepare('SELECT state_config_json, voice_config_json FROM characters LIMIT 0');

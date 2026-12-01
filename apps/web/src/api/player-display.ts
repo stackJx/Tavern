@@ -1,3 +1,4 @@
+import { pacingConfigSchema } from '@tavern/shared';
 import type { Character, ChatDetail, PlayerCharacter, PublicProvider } from '@tavern/shared';
 
 // UI defaults for the shared transcript components. The player wire DTO remains
@@ -24,6 +25,7 @@ export function chatDisplay(detail: ChatDetail): ChatDetail {
     ...data, character: playerCard(data.character), provider: data.provider ? playerProvider(data.provider, data.model) : null, preset: null,
     owner_user_id: null, preset_id: null, author_note: '', author_note_depth: 2, author_note_role: 'system', active_lorebook_ids: [],
     state_enabled: false, memory: null,
+    pacing_config: data.pacing_config ?? pacingConfigSchema.parse({}),
     vault_config: { enabled: false, inherit_character_vault: false, max_recall_items: 4, max_recall_tokens: 600, auto_extract_on_compact: false },
     visual_config: { vn_mode: false, ambience_path: null, ambience_volume: 0.35,
       background_path: null, background_blur: 6, background_dim: 0.68, portrait_mode: 'off', portrait_asset_path: null, auto_expression: false },
