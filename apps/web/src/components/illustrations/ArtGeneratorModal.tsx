@@ -1,18 +1,19 @@
 import type {
   AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, LorebookWithEntries, WorldArtTarget,
 } from '@tavern/shared';
-import { characterExpressionPresets } from '@tavern/shared';
+import { characterExpressionPresets, visualAnchorMaxLength } from '@tavern/shared';
 import { ImagePlus, Sparkles, Square } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { aiCreatorApi } from '../../api/ai-creator';
 import { charactersApi } from '../../api/characters';
 import type { CharacterDetail } from '../../api/characters';
-import { assetUrl } from '../../api/client';
 import { lorebooksApi } from '../../api/lorebooks';
-import { reportError } from '../../lib/actions';
+import { reportError, useAction } from '../../lib/actions';
 import { useCatalog } from '../../stores/catalog.store';
 import { Field } from '../Field';
 import { Badge, Button, Dialog, EmptyState, Input, Select, Skeleton, Switch, Textarea } from '../ui';
+import { PreviewImage } from './ArtPreview';
+import { useElapsedSeconds } from './use-elapsed-seconds';
 
 const SystemSettingsModal = lazy(() => import('../settings/SystemSettingsModal'));
 
@@ -50,7 +51,12 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const [prompt, setPrompt] = useState('');
   const [fallback, setFallback] = useState(false);
   const [preview, setPreview] = useState('');
+  const [generatedAnchor, setGeneratedAnchor] = useState('');
+  const [anchorSaved, setAnchorSaved] = useState(false);
+  const anchorAction = useAction();
   const [status, setStatus] = useState<'prompt' | 'image'>();
+  const [imageRequest, setImageRequest] = useState<{ startedAt: number; previous: string }>();
+  const elapsed = useElapsedSeconds(status === 'image' ? imageRequest?.startedAt : undefined);
   const [settings, setSettings] = useState(false);
   const active = useRef<AbortController>(undefined);
   useEffect(() => { void refresh('imageProviders'); }, [refresh]);
@@ -65,13 +71,15 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const selectedRatios = context.mode === 'creator' ? context.session.kind === 'character' ? ratios.slice(0, 2) : ratios.slice(2) : ratios;
   const changedTarget = (value: typeof target) => {
     setTarget(value); setRatio(framing(value)); setPrompt(''); setPreview(''); setFallback(false); setAsAvatar(false);
+    setGeneratedAnchor(''); setAnchorSaved(false);
   };
   const [asAvatar, setAsAvatar] = useState(false);
 
   async function request(kind: 'prompt' | 'image') {
-    if (active.current || !valid) return;
+    if (active.current || anchorAction.busy || !valid) return;
     const controller = new AbortController();
     active.current = controller;
+    if (kind === 'image') setImageRequest({ startedAt: Date.now(), previous: preview });
     setStatus(kind);
     const signal = controller.signal;
     const world = { target: target as WorldArtTarget, entry_id: target === 'entry' ? entry : undefined, title: title.trim() || undefined };
@@ -91,6 +99,9 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
         const result = await charactersApi.generateArt(context.id, { ...generate, ...character, set_as_avatar: asAvatar }, signal);
         setPreview(result.asset.asset_path);
         setPrompt(result.asset.prompt);
+        setGeneratedAnchor(target === 'avatar' || target === 'portrait'
+          ? result.asset.prompt.trim().slice(0, visualAnchorMaxLength) : '');
+        setAnchorSaved(false);
         setFallback(result.fallback || usedFallback);
         await context.onGenerated?.(result.character);
         await refresh('characters');
@@ -115,12 +126,12 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const nextImage = context.mode === 'creator' ? '替换草稿配图' : saveBehavior[target];
 
   return <>
-    <Dialog open title="AI 生图" onOpenChange={(open) => { if (!open && !status) close(); }} className="art-dialog"
+    <Dialog open title="AI 生图" onOpenChange={(open) => { if (!open && !status && !anchorAction.busy) close(); }} className="art-dialog"
       footer={!!providers?.length && <>
         {status ? <Button onClick={() => active.current?.abort()}><Square />取消生成</Button>
-          : <><Button disabled={!valid} onClick={() => void request('prompt')}><Sparkles />AI 润色提示词</Button>
-            <Button variant="primary" disabled={!valid} onClick={() => void request('image')}><ImagePlus />{preview ? '再生成一张' : '开始生图'}</Button>
-            {preview && <Button onClick={close}>完成</Button>}</>}
+          : <><Button disabled={!valid || anchorAction.busy} onClick={() => void request('prompt')}><Sparkles />AI 润色提示词</Button>
+            <Button variant="primary" disabled={!valid || anchorAction.busy} onClick={() => void request('image')}><ImagePlus />{preview ? '再生成一张' : '开始生图'}</Button>
+            {preview && <Button disabled={anchorAction.busy} onClick={close}>完成</Button>}</>}
       </>}>
       {!providers ? <Skeleton lines={3} /> : !providers.length ? <EmptyState icon={<ImagePlus />} title="尚未配置生图服务"
         description="添加生图服务后可生成图片。没有文本模型时，也可以使用模板提示词。"
@@ -128,10 +139,12 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
         : <div className="art-workspace">
           <div className="stack">
             {context.mode !== 'creator' && !(context.mode === 'world' && context.entryId)
-              ? <Select label="生图目标" value={target} options={targets} disabled={Boolean(status)} onChange={changedTarget} />
+              ? <Field label="生图目标">{(id) => <Select id={id} label="生图目标" value={target} options={targets}
+                disabled={Boolean(status)} onChange={changedTarget} />}</Field>
               : <p className="muted text-sm">{target === 'entry' ? '词条插画' : target === 'avatar' ? '角色草稿头像' : '世界草稿封面'}</p>}
-            {target === 'entry' && context.mode === 'world' && !context.entryId && <Select label="词条" value={entry} onChange={setEntry}
-              disabled={Boolean(status)} options={(context.entries ?? []).map(({ id, name }) => ({ value: id, label: name || '未命名词条' }))} />}
+            {target === 'entry' && context.mode === 'world' && !context.entryId && <Field label="词条">{(id) =>
+              <Select id={id} label="词条" value={entry} onChange={setEntry} disabled={Boolean(status)}
+                options={(context.entries ?? []).map(({ id, name }) => ({ value: id, label: name || '未命名词条' }))} />}</Field>}
             {target === 'scene' && <Field label="场景标题">{(id) => <Input id={id} maxLength={120} disabled={Boolean(status)}
               value={title} onChange={(event) => setTitle(event.target.value)} />}</Field>}
             {target === 'expression' && <>
@@ -157,13 +170,25 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
           </div>
           <div className="stack">
             <div className="art-preview">
-              {preview ? <img src={assetUrl(preview)} alt="生成结果" /> : <div className="art-placeholder">
-                <ImagePlus size={24} aria-hidden="true" /><p>{status === 'image' ? '正在生成图片…' : status === 'prompt' ? '正在准备提示词…' : '生成结果将在这里显示'}</p>
+              {preview ? <PreviewImage key={preview} path={preview} alt="生成结果" />
+                : <div className="art-placeholder"><ImagePlus size={24} aria-hidden="true" />
+                  <p>{status === 'image' ? '正在生成图片（' + elapsed + 's）…'
+                    : status === 'prompt' ? '正在准备提示词…' : '生成结果将在这里显示'}</p>
+                </div>}
+              {preview && status === 'image' && imageRequest?.previous === preview && <div className="art-generating-overlay">
+                正在生成新图片（{elapsed}s）…
               </div>}
             </div>
             {preview && <p className="muted text-sm" role="status">
               已自动保存。再次生图会{nextImage}{asAvatar && context.mode === 'character' && target !== 'avatar' ? '，并更换头像' : ''}。
             </p>}
+            {context.mode === 'character' && generatedAnchor && <Button disabled={Boolean(status) || anchorSaved}
+              loading={anchorAction.busy} onClick={() => void anchorAction.run(async () => {
+                const character = await charactersApi.saveVisualAnchor(context.id, generatedAnchor);
+                setAnchorSaved(true);
+                await context.onGenerated?.(character);
+                await refresh('characters');
+              }, '外观锚点已保存')}>{anchorSaved ? '已保存外观锚点' : '将此次人物特征存为外观锚点'}</Button>}
           </div>
         </div>}
     </Dialog>

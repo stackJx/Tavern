@@ -550,7 +550,7 @@ function TelemetryTab({ summary, loading }: { summary?: TelemetrySummary; loadin
           <p className="muted text-sm">当前时间窗口内暂无接口调用记录。</p>
         ) : (
           <div className="table-scroll">
-            <table className="diag-table">
+            <table className="diag-table diag-performance-table">
               <thead>
                 <tr>
                   <th>接口 / 指标名</th>

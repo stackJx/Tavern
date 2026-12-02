@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -43,6 +43,29 @@ test('HEAD cache-only requests never load/encode a missing derivative', async ()
   const load = vi.fn(png);
   expect(await cachedLosslessWebp({ source: '/fixture.png', size: 5000, mtimeMs: 1, cacheRoot, load, cachedOnly: true })).toBeUndefined();
   expect(load).not.toHaveBeenCalled();
+});
+
+test('accepts an alias above the trusted root and rejects links within the controlled cache path', async () => {
+  const fixture = await mkdtemp(join(tmpdir(), 'tavern-image-link-')); directories.push(fixture);
+  await mkdir(join(fixture, 'data'));
+  await mkdir(join(fixture, 'outside'));
+  await symlink(join(fixture, 'data'), join(fixture, 'alias'), 'dir');
+  const root = join(fixture, 'alias');
+  const cacheRoot = join(root, 'cache', 'image-webp');
+  const bytes = await png();
+  const load = vi.fn(async () => bytes);
+  const options = { source: '/fixture.png', size: bytes.length, mtimeMs: 1, trustedRoot: root, cacheRoot, load };
+  expect(await cachedLosslessWebp(options)).toBeDefined();
+  expect(await cachedLosslessWebp(options)).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(1);
+  await rm(cacheRoot, { recursive: true });
+  await symlink(join(fixture, 'outside'), cacheRoot, 'dir');
+  expect(await cachedLosslessWebp(options)).toBeUndefined();
+  await rm(join(root, 'cache'), { recursive: true });
+  await symlink(join(fixture, 'outside'), join(root, 'cache'), 'dir');
+  expect(await cachedLosslessWebp(options)).toBeUndefined();
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(await readdir(join(fixture, 'outside'))).toEqual([]);
 });
 test('corrupt images and loader errors safely fall back to original', async () => {
   const cacheRoot = await mkdtemp(join(tmpdir(), 'tavern-image-error-'));directories.push(cacheRoot);

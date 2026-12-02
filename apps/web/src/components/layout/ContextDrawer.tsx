@@ -8,6 +8,7 @@ import { contextLabel } from '../../lib/model-display';
 import { useAction } from '../../lib/actions';
 import { optionsFrom, roleLabels } from '../../lib/options';
 import { useCatalog } from '../../stores/catalog.store';
+import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
 import { PacingControls } from '../chat/PacingControls';
@@ -19,16 +20,19 @@ const ChatVaultPanel = lazy(() => import('../vault/ChatVaultPanel'));
 const GroupManagement = lazy(() => import('../chat/GroupManagement'));
 const AppearancePanel = lazy(() => import('../chat/AppearancePanel'));
 const MemoryPanel = lazy(() => import('../chat/MemoryPanel'));
+const CharacterDetailDrawer = lazy(() => import('../characters/CharacterDetailDrawer').then(({ CharacterDetailDrawer }) => ({ default: CharacterDetailDrawer })));
 
 function ContextFields({ chat }: { chat: ChatDetail }) {
   const { personas = [], providers = [], presets = [], lorebooks = [] } = useCatalog();
-  const { patch, generation } = useChat();
+  const { patch, generation, load } = useChat();
+  const player = usePlayer();
   const { setInspector, setShortcut, sendShortcut } = useUI();
   const [model, setModel] = useState(chat.model_override ?? '');
   const [note, setNote] = useState(chat.author_note);
   const [depth, setDepth] = useState(chat.author_note_depth);
   const [role, setRole] = useState<Role>(chat.author_note_role);
   const [budget, setBudget] = useState<PromptPreview['stats']>();
+  const [configureHud, setConfigureHud] = useState(false);
   const draft = useChat((state) => state.drafts[chat.id] ?? '');
   const action = useAction();
   const stateConfig = chat.character.state_config;
@@ -93,6 +97,16 @@ function ContextFields({ chat }: { chat: ChatDetail }) {
         options={[{ value: 'follow', label: '跟随角色卡' }, { value: 'on', label: '开启' }, { value: 'off', label: '关闭' }]}
         onChange={(value) => save({ state_enabled: value === 'follow' ? null : value === 'on' })} />}</Field>
     </Collapsible>}
+    {!player && !stateEnabled(stateConfig, null) && <Collapsible label="状态栏（未开启）">
+      <div className="stack">
+        <p className="muted text-sm">在角色卡的状态栏标签页应用恋爱养成、奇幻 RPG 或悬疑推理模板，也可配置自定义沙箱。</p>
+        <Button size="sm" disabled={disabled} onClick={() => setConfigureHud(true)}>去角色卡开启</Button>
+      </div>
+    </Collapsible>}
+    {configureHud && !player && <Suspense fallback={null}>
+      <CharacterDetailDrawer key={chat.character.id} id={chat.character.id} initialTab="state"
+        onSaved={() => load(chat.id)} onClose={() => setConfigureHud(false)} />
+    </Suspense>}
     {stateConfig.hud_position === 'drawer' && stateEnabled(stateConfig, chat.state_enabled) &&
       <Suspense fallback={null}><StateHudPanel chat={chat} /></Suspense>}
     {chat.chat_mode === 'group' && <Suspense fallback={null}><GroupManagement chat={chat} /></Suspense>}

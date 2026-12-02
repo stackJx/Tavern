@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -45,6 +45,67 @@ const fileExists = (path: string) => existsSync(join(dir, 'assets', path));
 const setup = () => json('/image-providers', 'POST', {
   name: 'Local painter paint-key-secret', type: 'openai_compatible', base_url: 'http://local.test/v1',
   api_key: 'paint-key-secret', default_model: 'mock-model',
+});
+
+test('discovers image models with same-origin credentials and vendor-specific catalogs', async () => {
+  const provider = await setup();
+  repo.imageProviders.update(provider.id, { extra_headers: { 'x-extra': 'header-secret' } });
+  const path = '/image-providers/models';
+  const draft = { type: 'openai_compatible', base_url: 'http://local.test/v1/images/generations', provider_id: provider.id };
+  const received: Array<[string, string | null, string | null]> = [];
+  fetcher = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    received.push([String(url), headers.get('authorization'), headers.get('x-extra')]);
+    expect(init).toMatchObject({ method: 'GET', redirect: 'error' });
+    return Response.json({ data: [{ id: 'text-model' }, { id: 'gpt-image-2.5-lite' },
+      { id: 'novelai-v4.5' }, { id: 'qwen-image-2.1', name: 'Qwen Image' }, { id: 'paint-key-secret' }] });
+  };
+  expect(await json(path, 'POST', draft)).toEqual({ models: [
+    { id: 'gpt-image-2.5-lite', isImage: true }, { id: 'novelai-v4.5', isImage: true },
+    { id: 'qwen-image-2.1', label: 'Qwen Image', isImage: true }, { id: 'text-model', isImage: false },
+  ] });
+  await json(path, 'POST', { ...draft, base_url: 'http://other.test/v1/models' });
+  await json(path, 'POST', { ...draft, api_key: '' });
+  expect(received).toEqual([
+    ['http://local.test/v1/models', 'Bearer paint-key-secret', 'header-secret'],
+    ['http://other.test/v1/models', null, null],
+    ['http://local.test/v1/models', null, null],
+  ]);
+  fetcher = async (url) => {
+    expect(new URL(String(url)).pathname).toBe('/object_info/CheckpointLoaderSimple');
+    return Response.json({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sdxl.safetensors']] } } } });
+  };
+  expect(await json(path, 'POST', { type: 'comfyui', base_url: 'http://local.test/prompt' }))
+    .toEqual({ models: [{ id: 'sdxl.safetensors', isImage: true }] });
+  fetcher = async (url, init) => {
+    expect(new URL(String(url)).pathname).toBe('/v1beta/models');
+    expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('gemini-secret');
+    return Response.json({ models: [{ name: 'models/imagen-4' }, { name: 'models/gemini-pro' }] });
+  };
+  expect(await json(path, 'POST', { type: 'gemini', base_url: 'https://gemini.test/v1beta/models', api_key: 'gemini-secret' }))
+    .toEqual({ models: [{ id: 'imagen-4', isImage: true }] });
+});
+
+test('returns a WebP test preview and reports redacted upstream details in image errors and diagnostics', async () => {
+  const provider = await setup();
+  const testPath = '/image-providers/' + provider.id + '/test';
+  const preview = await json(testPath, 'POST');
+  expect(preview).toMatchObject({ ok: true, format: 'png', bytes: png.length, durationMs: expect.any(Number) });
+  expect(preview.previewDataUrl).toMatch(/^data:image\/webp;base64,UklGR/);
+  const message = repo.chats.addMessage(chatId, 'assistant', 'A rainy alley.');
+  const scene = room() + '/messages/' + message.id + '/illustrate';
+  for (const [upstream, status, code] of [[400, 400, 'IMAGE_UPSTREAM_INVALID'], [401, 502, 'IMAGE_UPSTREAM_AUTH'],
+    [429, 429, 'IMAGE_UPSTREAM_RATE_LIMIT']] as const) {
+    fetcher = async () => Response.json({ error: { message: '不支持的模型：gpt-image-1\npaint-key-secret' } }, { status: upstream });
+    for (const endpoint of [testPath, scene]) {
+      const response = await request(endpoint, 'POST', {});
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code, message: expect.stringContaining('不支持的模型：gpt-image-1 [redacted]') } });
+    }
+  }
+  const logs = readFileSync(join(dir, 'logs', 'diagnostics.jsonl'), 'utf8');
+  expect(logs).toContain('"upstream_message":"不支持的模型：gpt-image-1 [redacted]"');
+  expect(logs).not.toContain('paint-key-secret');
 });
 
 test('masks image credentials, versions illustrations by swipe, clones assets and cleans files and background links', async () => {
@@ -111,6 +172,28 @@ test('uses the scene and appearance in the image draft and rejects non-images, o
     : new Response(bodyOf(png), { headers: { 'Content-Length': String(16 * 1024 * 1024) } });
   expect((await request(path, 'POST', { prompt: 'Rain' })).status).toBe(502);
   expect(repo.chats.illustrations.list(chatId)).toEqual([]);
+});
+
+test('includes the speaking character’s visual anchor in illustration prompt refinement', async () => {
+  await setup();
+  await json('/providers', 'POST', { name: 'Mock', type: 'openai_compatible', base_url: 'https://provider.test/v1',
+    default_model: 'mock', models_meta: [] });
+  const base = repo.chats.get(chatId)!;
+  repo.characters.update(base.character_id, { extensions: { tavern_visual_anchor: 'brown hair' } });
+  const speaker = repo.characters.insert(characterInputSchema.parse({ name: 'Captain',
+    extensions: { tavern_visual_anchor: ' silver hair,\n amber eyes  paint-key-secret ' } }));
+  const message = repo.chats.addMessage(chatId, 'assistant', 'Rain and warm light', {}, undefined, speaker.id);
+  fetcher = async (_url, init) => {
+    const { messages } = JSON.parse(String(init?.body));
+    expect(messages[0].content).toContain('features verbatim');
+    expect(JSON.parse(messages[1].content)).toMatchObject({ character: 'Captain', visual_anchor: 'silver hair, amber eyes [redacted]' });
+    expect(JSON.stringify(messages)).not.toContain('brown hair');
+    expect(JSON.stringify(messages)).not.toContain('paint-key-secret');
+    const content = '{"prompt":"Warm lamplight and a silver-haired captain."}';
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: [DONE]\n\n');
+  };
+  expect(await json(room() + '/messages/' + message.id + '/illustrate/prompt', 'POST', {}))
+    .toMatchObject({ prompt: 'Warm lamplight and a silver-haired captain.' });
 });
 
 test('supports Gemini content parts and ComfyUI prompt, history and view without following redirects', async () => {

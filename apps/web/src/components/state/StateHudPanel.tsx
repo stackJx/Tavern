@@ -21,13 +21,13 @@ function FieldDisplay({ field, value }: { field: StateField; value: StateValue }
   return <span className={typeof value === 'number' ? 'mono' : ''}>{text}{field.unit && ' ' + field.unit}</span>;
 }
 
-export default function StateHudPanel({ chat }: { chat: ChatDetail }) {
+export default function StateHudPanel({ chat, defaultOpen = true }: { chat: ChatDetail; defaultOpen?: boolean }) {
   const config = chat.character.state_config;
   const current = chat.state;
   const state = useMemo(() => initialState(config, current?.state), [config, current?.state]);
   const delta = current?.delta ?? emptyDelta;
   const fields = config.fields.filter((field) => field.display !== 'hidden');
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   const [editing, setEditing] = useState<{ field: StateField; value: StateValue }>();
   const [showDeltas, setShowDeltas] = useState(false);
   const [confirm, setConfirm] = useState(false);

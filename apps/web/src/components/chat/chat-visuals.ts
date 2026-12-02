@@ -1,45 +1,59 @@
 import { stateEnabled, stripStateBlock } from '@tavern/shared/state-utils';
-import type { Character, ChatDetail, Message } from '@tavern/shared';
+import type { Character, ChatDetail, Message, VisualConfig } from '@tavern/shared';
 
-export interface PortraitItem { path: string; name: string }
+export interface PortraitItem { path: string; name: string; hasAlpha?: boolean }
 const image = /\.(?:png|jpe?g|webp|gif)$/i;
 const safe = (path: string) => image.test(path) && !/[\\:\x00-\x1f]/.test(path)
   && path.split('/').every((part) => part && part !== '..' && part !== '.');
 
 export function portraitOptions(character: Character): PortraitItem[] {
-  const pictures = new Map<string, string>();
+  const pictures = new Map<string, PortraitItem>();
   for (const asset of character.assets) {
     if (!asset.uri.startsWith('embedded://')) continue;
     try {
       const relative = decodeURIComponent(asset.uri.slice('embedded://'.length)).replace(/^\.\//, '');
-      if (safe(relative)) pictures.set(character.id + '/' + relative, asset.name || relative.split('/').at(-1)!);
+      if (safe(relative)) {
+        const path = character.id + '/' + relative;
+        pictures.set(path, { path, name: asset.name || relative.split('/').at(-1)!,
+          hasAlpha: typeof asset.has_alpha === 'boolean' ? asset.has_alpha : undefined });
+      }
     } catch { /* An invalid resource URI cannot point to local media. */ }
   }
-  if (character.avatar_path && !pictures.has(character.avatar_path)) pictures.set(character.avatar_path, '主头像');
-  return [...pictures].map(([path, name]) => ({ path, name }));
+  if (character.avatar_path && !pictures.has(character.avatar_path)) {
+    pictures.set(character.avatar_path, { path: character.avatar_path, name: '主头像' });
+  }
+  return [...pictures.values()];
+}
+
+export function portraitFrameClass(mode: VisualConfig['portrait_frame'], item: PortraitItem) {
+  if (mode === 'card') return ' vn-portrait-card';
+  if (mode === 'soft' || (mode === 'auto' && !item.hasAlpha)) return ' vn-portrait-soft';
+  return '';
 }
 
 export function chosenPortrait(chat: ChatDetail, stage = false, message?: Message) {
   const visual = chat.visual_config;
   if (!stage && visual.portrait_mode === 'off') return;
-  if (visual.auto_expression || stage) {
+  const pictures = portraitOptions(chat.character);
+  if (visual.auto_expression) {
     const content = (message ?? chat.messages.findLast(({ role }) => role === 'assistant'))?.content.toLowerCase() ?? '';
-    const options = portraitOptions(chat.character).filter((item) => item.name !== '主头像' && item.name.trim());
+    const options = pictures.filter((item) => item.name !== '主头像' && item.name.trim());
     let last: PortraitItem | undefined;
     let position = -1;
     for (const item of options) {
       const match = content.lastIndexOf('[' + item.name.trim().toLowerCase() + ']');
       if (match > position) { position = match; last = item; }
     }
-    if (last) return last.path;
+    if (last) return last;
     const words = new Set(content.split(/[^\p{L}\p{N}_-]+/u));
     const recognized = options.find(({ name }) => words.has(name.toLowerCase())
       || (/\p{Script=Han}/u.test(name) && content.includes(name)));
-    if (recognized) return recognized.path;
+    if (recognized) return recognized;
   }
   const selected = visual.portrait_asset_path;
-  const primary = stage ? portraitOptions(chat.character).findLast(({ name }) => /portrait|sprite|立绘/i.test(name))?.path : undefined;
-  return (selected?.startsWith(chat.character.id + '/') ? selected : undefined) ?? primary ?? chat.character.avatar_path;
+  if (selected?.startsWith(chat.character.id + '/')) return pictures.find(({ path }) => path === selected) ?? { path: selected, name: '立绘' };
+  const avatar = pictures.find(({ path }) => path === chat.character.avatar_path);
+  return (stage ? pictures.findLast(({ name }) => /portrait|sprite|立绘/i.test(name)) : undefined) ?? avatar;
 }
 
 

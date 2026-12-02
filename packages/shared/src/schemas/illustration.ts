@@ -2,6 +2,19 @@ import { z } from 'zod';
 import { idSchema, nameSchema, timestamps } from './common.js';
 
 export const imageProviderTypeSchema = z.enum(['openai_compatible', 'gemini', 'comfyui']);
+export const imageProviderModelDiscoverySchema = z.object({
+  type: imageProviderTypeSchema,
+  base_url: z.string().trim().min(1),
+  api_key: z.string().trim().optional(),
+  provider_id: idSchema.optional(),
+});
+export const imageModelOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  isImage: z.boolean().optional(),
+});
+export type ImageModelOption = z.infer<typeof imageModelOptionSchema>;
+export type ImageProviderModelDiscovery = z.infer<typeof imageProviderModelDiscoverySchema>;
 export const imageProviderInputSchema = z.object({
   name: nameSchema,
   type: imageProviderTypeSchema,

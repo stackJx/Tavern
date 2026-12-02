@@ -1,5 +1,5 @@
 import { characterInputSchema } from '@tavern/shared';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createApp } from '../app.js';
 import { openDatabase, one } from '../db/connection.js';
 import { migrate } from '../db/migrations.js';
@@ -14,6 +14,7 @@ let provider: string;
 let upstream: number;
 let stream: () => Response;
 let providerSignal: AbortSignal | null | undefined;
+let upstreamBody: string;
 
 const opts = { TAVERN_MODE: 'cloud', TRUST_PROXY: 'true', COOKIE_SECURE: 'auto' };
 const headers = { Origin: 'https://tavern.example.test', 'X-Forwarded-Host': 'tavern.example.test', 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '192.0.2.6' };
@@ -26,10 +27,17 @@ beforeEach(async () => {
   migrate(db);
   seed(db);
   const repos = createRepositories(db);
-  card = repos.characters.insert(characterInputSchema.parse({ name: 'Zora', description: 'The Observatory locks the western corridor with the ceremonial amethyst badge every evening.', first_mes: 'Hello from Zora.' })).id;
+  card = repos.characters.insert(characterInputSchema.parse({ name: 'Zora', description: 'The Observatory locks the western corridor with the ceremonial amethyst badge every evening.',
+    first_mes: 'Hello from Zora.' })).id;
   upstream = 0;
   stream = () => new Response(reply('An ordinary reply.'));
-  app = createApp(db, undefined, async (_url, init) => { upstream++; providerSignal = init?.signal; return stream(); }, undefined, readEnv(opts));
+  upstreamBody = '';
+  app = createApp(db, undefined, async (_url, init) => {
+    upstream++;
+    upstreamBody = String(init?.body ?? '');
+    providerSignal = init?.signal;
+    return stream();
+  }, undefined, readEnv(opts));
   const root = await admin();
   const response = await req('/providers', 'POST', { name: 'Mock', type: 'openai_compatible', base_url: 'https://mock.test/v1',
     api_key: 'private-key-123456', default_model: 'mock', models_meta: [] }, root);
@@ -57,6 +65,47 @@ async function chat(token: string) {
   expect(result.status, await result.clone().text()).toBe(201);
   return await result.json();
 }
+
+test('denies player director notes and generates scoped suggestions without protected prompt content', async () => {
+  const root = await admin();
+  const user = await player(root, 'suggestions');
+  const other = await player(root, 'other-reader');
+  const hidden = 'Private opening protocol 9c312';
+  expect((await req('/characters/' + card, 'PATCH', { system_prompt: hidden, is_protected: true }, root)).status).toBe(200);
+  const { id } = await chat(user.token);
+  const endpoint = '/chats/' + id;
+  const refused = await req(endpoint + '/messages/stream', 'POST', { mode: 'send', content: 'Hi', directorNote: 'Change the rules' }, user.token);
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  expect((await req(endpoint + '/suggestions', 'POST', undefined, other.token)).status).toBe(404);
+  expect(upstream).toBe(0);
+  stream = () => new Response(reply(JSON.stringify({ suggestions: ['Ask about the tower.', 'private-key-123456', 'Take a step back.'] })));
+  const response = await req(endpoint + '/suggestions', 'POST', undefined, user.token);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ suggestions: ['Ask about the tower.', '[redacted]', 'Take a step back.'] });
+  expect(upstreamBody).toContain('Hello from Zora.');
+  expect(upstreamBody).not.toContain(hidden);
+  expect(upstreamBody).not.toContain('western corridor');
+  expect(upstreamBody).not.toContain('private-key-123456');
+});
+
+test('sending takes precedence over a pending player suggestion without bypassing quotas', async () => {
+  const root = await admin();
+  const user = await player(root, 'sendfirst');
+  const { id } = await chat(user.token);
+  const endpoint = '/chats/' + id;
+  const blocked = new ReadableStream<Uint8Array>({});
+  stream = () => upstream === 1 ? new Response(blocked) : new Response(reply('The chat reply.'));
+  const pending = req(endpoint + '/suggestions', 'POST', undefined, user.token);
+  await vi.waitFor(() => expect(upstream).toBe(1));
+  const suggestionSignal = providerSignal;
+  const response = await req(endpoint + '/messages/stream', 'POST', { mode: 'send', content: 'Continue the story.' }, user.token);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain('The chat reply.');
+  expect(suggestionSignal?.aborted).toBe(true);
+  expect((await pending).status).toBe(204);
+  expect(await (await req('/auth/quota', 'GET', undefined, user.token)).json()).toMatchObject({ messages_used: 2 });
+});
 
 test('requires a cloud account, secures proxy cookies, and refuses expired or spent invitations', async () => {
   expect((await req('/chats')).status).toBe(401);

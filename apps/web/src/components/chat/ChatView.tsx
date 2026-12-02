@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { assetUrl } from '../../api/client';
 import { chatsApi } from '../../api/chats';
 import { useMedia } from '../../lib/use-media';
-import { downloadFile, useAction } from '../../lib/actions';
+import { downloadFile, reportError, useAction } from '../../lib/actions';
 import { usePlayer } from '../../stores/account.store';
 import { useCatalog } from '../../stores/catalog.store';
 import { useChat } from '../../stores/chat.store';
@@ -15,7 +15,8 @@ import { useUI } from '../../stores/ui.store';
 import { Button, ConfirmDialog, DropdownMenu, EmptyState, Skeleton } from '../ui';
 import type { Confirm } from '../ui';
 import { useRegexDisplay } from '../regex/use-regex-display';
-import { chosenPortrait, displayPath } from './chat-visuals';
+import { chosenPortrait, displayPath, portraitFrameClass } from './chat-visuals';
+import { chatShortcutBlocked } from './chat-shortcuts';
 import { Composer } from './Composer';
 import { MessageBubble } from './MessageBubble';
 
@@ -27,7 +28,7 @@ type ChatActions = { onRename: ChatAction; onDelete: ChatAction };
 
 function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatActions) {
   const player = usePlayer();
-  const { load, generation, compact } = useChat();
+  const { load, generation, compact, swipe } = useChat();
   const desktop = useMedia('(min-width: 1280px)');
   const showMemory = useUI((state) => state.showMemory);
   const compacting = useChat((state) => state.compacting.has(chat.id));
@@ -38,6 +39,9 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
   const feed = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const anchor = useRef(true);
+  const scrollPosition = useRef({ top: 0, height: 0 });
+  const touchY = useRef<number>(undefined);
+  const swiping = useRef(false);
   const hudDock = useRef<HTMLDivElement>(null);
   const { run } = useAction();
   const active = generation?.id === chat.id;
@@ -47,11 +51,21 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
   const displayMessages = useMemo(() => displayPath(chat), [chat.messages, chat.character, chat.speakers, group]);
   const rendered = useRegexDisplay(displayMessages, chat.regex_scripts, group ? chat.character.id : undefined);
   const background = assetUrl(chat.visual_config.background_path);
-  const portrait = desktop ? assetUrl(chosenPortrait(chat)) : undefined;
+  const portraitItem = desktop ? chosenPortrait(chat) : undefined;
+  const portrait = assetUrl(portraitItem?.path);
   const side = portrait && chat.visual_config.portrait_mode === 'side';
+  const latestAssistant = chat.messages.findLast(({ role }) => role === 'assistant');
 
   function toBottom() {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+    const node = feed.current;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight;
+    scrollPosition.current = { top: node.scrollTop, height: node.scrollHeight };
+  }
+  function releaseAnchor() {
+    if (!anchor.current) return;
+    anchor.current = false;
+    setScrolled(true);
   }
   useLayoutEffect(() => { if (anchor.current) toBottom(); }, [chat.messages]);
   useEffect(() => {
@@ -59,23 +73,50 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
     if (!node) return;
     const observer = new ResizeObserver(() => { if (anchor.current) toBottom(); });
     observer.observe(node);
+    if (feed.current) observer.observe(feed.current);
     if (hudDock.current) observer.observe(hudDock.current);
     return () => observer.disconnect();
   }, [hud, config.hud_position]);
+  useEffect(() => {
+    if (!latestAssistant || latestAssistant.swipes.length < 2) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.repeat || chatShortcutBlocked(event) || swiping.current || useChat.getState().generation?.id === chat.id) return;
+      const { id, swipes, active_swipe_index } = latestAssistant!;
+      event.preventDefault();
+      const offset = event.key === 'ArrowLeft' ? -1 : 1;
+      swiping.current = true;
+      void swipe(chat.id, id, (active_swipe_index + offset + swipes.length) % swipes.length)
+        .catch(reportError).finally(() => { swiping.current = false; });
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chat.id, latestAssistant, swipe]);
   return <div className={'chat-workspace' + (background ? ' has-chat-background' : '') + (side ? ' has-side-portrait' : '')}>
     {background && <div className="chat-visual-background" aria-hidden="true" style={{
       '--chat-image': `url(${JSON.stringify(background)})`, '--chat-blur': chat.visual_config.background_blur + 'px',
       '--chat-dim': chat.visual_config.background_dim * 100 + '%',
     } as CSSProperties} />}
-    {portrait && <img key={portrait} src={portrait} alt="" className={'chat-portrait' + (side ? ' portrait-side' : ' portrait-overlay')}
+    {portrait && portraitItem && <img key={portrait} src={portrait} alt="" className={'chat-portrait' + (side ? ' portrait-side' : ' portrait-overlay') + portraitFrameClass(chat.visual_config.portrait_frame, portraitItem)}
       aria-hidden="true" onError={(event) => { event.currentTarget.hidden = true; }} />}
     {hud && config.hud_position === 'top' && <div className="state-hud-dock" ref={hudDock}>
       <Suspense fallback={null}><StateHudPanel chat={chat} /></Suspense>
     </div>}
-    <div className="chat-feed" ref={feed} onScroll={({ currentTarget: node }) => {
-      anchor.current = node.scrollHeight - node.scrollTop - node.clientHeight < 36;
-      setScrolled(!anchor.current);
-    }}>
+    <div className="chat-feed" ref={feed}
+      onWheel={({ deltaY, currentTarget }) => { if (deltaY < 0 && currentTarget.scrollTop > 0) releaseAnchor(); }}
+      onTouchStart={({ touches }) => { touchY.current = touches[0]?.clientY; }}
+      onTouchMove={({ touches, currentTarget }) => {
+        const y = touches[0]?.clientY;
+        if (y !== undefined && touchY.current !== undefined && y - touchY.current > 4 && currentTarget.scrollTop > 0) releaseAnchor();
+      }}
+      onScroll={({ currentTarget: node }) => {
+        const previous = scrollPosition.current;
+        scrollPosition.current = { top: node.scrollTop, height: node.scrollHeight };
+        if (node.scrollHeight - node.scrollTop - node.clientHeight < 36) {
+          anchor.current = true;
+          setScrolled(false);
+        } else if (node.scrollHeight === previous.height && node.scrollTop < previous.top) releaseAnchor();
+      }}>
       <div ref={transcript} className="reading-column">
         <div className="chat-heading">
           <div><h1>{chat.title}</h1></div>
@@ -93,7 +134,8 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
           {!player && <Button variant="ghost" className="accent" onClick={() => setQuickConnect(true)}>快速接入模型</Button>}
         </div>}
         {chat.messages.length ? <div className="message-list">{chat.messages.map((message, index) => <Fragment key={message.id}>
-          <MessageBubble chat={chat} message={message} displayContent={rendered?.get(message.id) ?? displayMessages[index].content} onConfirm={setConfirm} remove={async () => {
+          <MessageBubble chat={chat} message={message} latestAssistant={latestAssistant?.id === message.id}
+            displayContent={rendered?.get(message.id) ?? displayMessages[index].content} onConfirm={setConfirm} remove={async () => {
             await chatsApi.removeMessage(chat.id, message.id);
             await load(chat.id);
             await refresh('chats');
@@ -121,6 +163,7 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
 
 export function ChatView({ id, ...actions }: { id: string } & ChatActions) {
   const { detail, loading } = useChat();
+  const preview = useChat((state) => state.visualPreviews[id]);
   const { setNewChat, navigate } = useUI();
   const chats = useCatalog((state) => state.chats);
   if (id && loading) return <div className="reading-column w-full"><Skeleton lines={6} /></div>;
@@ -135,7 +178,8 @@ export function ChatView({ id, ...actions }: { id: string } & ChatActions) {
       </div>
     </div>
   </div>;
-  return detail.visual_config.vn_mode ? <Suspense fallback={<Skeleton lines={3} />}>
-    <VisualNovelStage key={id} chat={detail} />
-  </Suspense> : <Transcript key={id} chat={detail} {...actions} />;
+  const chat = preview ? { ...detail, visual_config: { ...detail.visual_config, ...preview } } : detail;
+  return chat.visual_config.vn_mode ? <Suspense fallback={<Skeleton lines={3} />}>
+    <VisualNovelStage key={id} chat={chat} />
+  </Suspense> : <Transcript key={id} chat={chat} {...actions} />;
 }

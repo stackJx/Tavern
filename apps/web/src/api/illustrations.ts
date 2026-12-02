@@ -1,4 +1,5 @@
-import type { GenerateIllustrationRequest, ImageProvider, MessageIllustration, PublicImageProvider } from '@tavern/shared';
+import type { GenerateIllustrationRequest, ImageModelOption, ImageProvider, ImageProviderModelDiscovery,
+  MessageIllustration, PublicImageProvider } from '@tavern/shared';
 import { json, segment } from './client';
 
 const providers = '/image-providers';
@@ -10,7 +11,9 @@ export const imageApi = {
   createProvider: (fields: Partial<ImageProvider>) => json<PublicImageProvider>(providers, 'POST', fields),
   updateProvider: (id: string, fields: Partial<ImageProvider>) => json<PublicImageProvider>(providers + '/' + segment(id), 'PATCH', fields),
   removeProvider: (id: string) => json(providers + '/' + segment(id), 'DELETE'),
-  testProvider: (id: string) => json<{ ok: boolean; format: string }>(providers + '/' + segment(id) + '/test', 'POST'),
+  discoverModels: (input: ImageProviderModelDiscovery) => json<{ models: ImageModelOption[] }>(providers + '/models', 'POST', input),
+  testProvider: (id: string) => json<{ ok: boolean; format: string; bytes: number; durationMs?: number; previewDataUrl?: string }>(
+    providers + '/' + segment(id) + '/test', 'POST'),
   prompt: (chat: string, message: string, args: GenerateIllustrationRequest, signal?: AbortSignal) =>
     json<{ prompt: string; style: string; swipeIndex: number }>(scene(chat, message) + '/prompt', 'POST', args, signal),
   create: (chat: string, message: string, args: GenerateIllustrationRequest, signal?: AbortSignal) =>

@@ -1,6 +1,7 @@
-import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2 } from 'lucide-react';
+import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2, WandSparkles } from 'lucide-react';
+import { cleanForSpeech } from '@tavern/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import type { ChatDetail, Message } from '@tavern/shared';
+import type { ChatDetail, Message, RegenerateHint } from '@tavern/shared';
 import { chatsApi } from '../../api/chats';
 import { stripStateBlock } from '@tavern/shared/state-utils';
 import { IllustrationControls } from '../illustrations/IllustrationControls';
@@ -9,15 +10,16 @@ import { usePlayer } from '../../stores/account.store';
 import { useCatalog } from '../../stores/catalog.store';
 import { useUI } from '../../stores/ui.store';
 import { speechProvider, useSpeech } from '../../stores/speech.store';
-import { useChat } from '../../stores/chat.store';
+import { optimisticAssistantId, optimisticUserId, useChat } from '../../stores/chat.store';
+import { GenerationStatus } from './GenerationStatus';
 import { Avatar } from '../Avatar';
 import { Badge, Button, Collapsible, DropdownMenu, Textarea, Tooltip } from '../ui';
 import type { Confirm } from '../ui';
 const VaultEditor = lazy(() => import('../vault/VaultEditor'));
 const Markdown = lazy(() => import('./Markdown'));
 
-export function MessageBubble({ chat, message, displayContent = message.content, onConfirm, remove }: {
-  chat: ChatDetail; message: Message; displayContent?: string; onConfirm: (confirm: Confirm) => void; remove: () => Promise<void>;
+export function MessageBubble({ chat, message, latestAssistant, displayContent = message.content, onConfirm, remove }: {
+  chat: ChatDetail; message: Message; latestAssistant: boolean; displayContent?: string; onConfirm: (confirm: Confirm) => void; remove: () => Promise<void>;
 }) {
   const player = usePlayer();
   const { generation, edit, generate, swipe, switchBranch, setDetail } = useChat();
@@ -29,9 +31,17 @@ export function MessageBubble({ chat, message, displayContent = message.content,
   const [content, setContent] = useState(message.content);
   const acting = generation?.id === chat.id;
   const flowing = acting && generation?.assistantId === message.id;
+  const optimistic = message.id === optimisticUserId || message.id === optimisticAssistantId;
   const user = message.role === 'user';
   const isAssistant = message.role === 'assistant';
   const latest = chat.messages.at(-1)?.id === message.id;
+  const canRewrite = Boolean(isAssistant && chat.provider && chat.model);
+  const rewrite = (hint: RegenerateHint) => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint });
+  const rewrites = [
+    { label: '精简重写', icon: <Minimize2 size={15} />, disabled: Boolean(generation), select: () => rewrite('shorter') },
+    { label: '放慢一拍', icon: <Clock size={15} />, disabled: Boolean(generation), select: () => rewrite('slower') },
+    { label: '展开细节', icon: <Maximize2 size={15} />, disabled: Boolean(generation), select: () => rewrite('more_detail') },
+  ];
   const swipes = message.swipes.length;
   const branch = message.branch;
   const model = typeof message.metadata.model === 'string' ? message.metadata.model : '';
@@ -79,17 +89,22 @@ export function MessageBubble({ chat, message, displayContent = message.content,
             onClick={() => { setEditing(false); void generate(chat.id, { mode: 'send', parentMessageId: message.parent_id, content }); }}>
             <GitBranch />从这里新开分支发送</Button>}
         </div></form>
-      : displayContent ? <Suspense fallback={<p className="pre-wrap">{displayContent}</p>}><Markdown>{displayContent}</Markdown></Suspense> : flowing ? <span className="typing-indicator" role="status" aria-label="正在生成"><i /><i /><i /></span>
+      : displayContent ? <Suspense fallback={<p className="pre-wrap">{displayContent}</p>}><Markdown>{displayContent}</Markdown></Suspense> : flowing && generation ? <GenerationStatus generation={generation} />
         : mayChooseGreeting ? <p className="muted text-sm">这条开场白为空</p> : null}
     </div>
-    {!player && !editing && isAssistant && <IllustrationControls chat={chat} message={message} thumbnails />}
+    {!player && !editing && !optimistic && isAssistant && <IllustrationControls chat={chat} message={message} thumbnails />}
+    {!editing && !optimistic && latestAssistant && canRewrite && !generation
+      && (message.metadata.trimmed === true || Array.from(cleanForSpeech(displayContent)).length > 900)
+      && <Button size="sm" variant="ghost" className="message-rewrite-hint" onClick={() => rewrite('shorter')}>
+        <Minimize2 />觉得太长或跳步？一键精简重写
+      </Button>}
     {remember && <Suspense fallback={null}><VaultEditor title="收藏为永久回忆" close={() => setRemember(false)}
       initial={{ character_id: message.speaker_character_id && chat.speakers?.[message.speaker_character_id]
           ? message.speaker_character_id : chat.character_id, source_chat_id: chat.id, source_message_id: message.id,
         title: stripStateBlock(message.content).trim().split('\n')[0].slice(0, 42) || '剧情回忆',
         content: stripStateBlock(message.content).trim().slice(0, 4000),
         scope: chat.vault_config.inherit_character_vault ? 'character' : 'chat' }} /></Suspense>}
-    {!editing && <div className="message-actions">
+    {!editing && !optimistic && <div className="message-actions">
       <Tooltip label="复制消息"><Button variant="ghost" size="icon" aria-label="复制消息" disabled={!message.content} onClick={() => void run(() => copyText(message.content), '已复制消息')}><Copy /></Button></Tooltip>
       {provider && <Tooltip label={speechLabel}>
         <Button variant="ghost" size="icon" aria-label={speechLabel} disabled={!message.content || flowing} onClick={() => {
@@ -105,15 +120,14 @@ export function MessageBubble({ chat, message, displayContent = message.content,
         <Button variant="ghost" size="icon" aria-label={latest ? '再刷一版' : '重生成并分叉'} disabled={!chat.model || !chat.provider || Boolean(generation)}
           onClick={() => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id })}><RefreshCw /></Button>
       </Tooltip>}
+      {latestAssistant && canRewrite && <DropdownMenu
+        trigger={<Button variant="ghost" size="sm" aria-label="快捷重写" disabled={Boolean(generation)}><WandSparkles />重写</Button>}
+        items={rewrites} />}
       <Tooltip label="从此处截断"><Button variant="ghost" size="icon" disabled={acting} aria-label="从此处截断" onClick={() => onConfirm({
         title: '删除这段剧情？', description: '此消息和由它延伸的后代消息都会删除。', action: remove,
       })}><Scissors /></Button></Tooltip>
       <DropdownMenu trigger={<Button variant="ghost" size="icon" aria-label="更多消息操作" disabled={acting}><Ellipsis /></Button>} items={[
-        ...(isAssistant && chat.provider && chat.model ? [
-          { label: '精简重写（更短）', icon: <Minimize2 size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'shorter' }) },
-          { label: '放慢一拍重写', icon: <Clock size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'slower' }) },
-          { label: '展开细节重写', icon: <Maximize2 size={15} />, disabled: Boolean(generation), select: () => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint: 'more_detail' }) },
-        ] : []),
+        ...(canRewrite && !latestAssistant ? rewrites : []),
         ...(!player ? [{ label: '收藏为永久回忆', icon: <BookMarked size={15} />, select: () => setRemember(true) }] : []),
         { label: '从此处另存为新会话', icon: <Copy size={15} />, select: () => void run(async () => {
           const copy = await chatsApi.cloneBranch(chat.id, message.id);

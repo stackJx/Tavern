@@ -2,6 +2,7 @@ import { characterArtGenerateRequestSchema, characterArtPromptRequestSchema } fr
 import type { Character, CharacterArtTarget } from '@tavern/shared';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import sharp from 'sharp';
 import { assetUri } from '../core/card-parser/charx.js';
 import { clearDanglingVisualPaths, removeCharacterRelativeAsset, saveCharacterArtFile } from '../core/image-gen/art-files.js';
 import { buildCharacterArtPrompt, redactArtText } from '../core/image-gen/character-art.js';
@@ -24,6 +25,14 @@ export function detachedAvatar(card: Character, next: string) {
 function charAssetPath(id: string, uri: string) {
   const path = assetUri(uri);
   return path ? id + '/' + path : undefined;
+}
+
+async function hasTransparency(bytes: Buffer) {
+  try {
+    const picture = sharp(bytes, { limitInputPixels: 16 * 1024 * 1024 });
+    if (!(await picture.metadata()).hasAlpha) return false;
+    return !(await picture.stats()).isOpaque;
+  } catch { return false; }
 }
 
 export function characterArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>,
@@ -53,6 +62,8 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
       const image = await renderArt(repos, fetcher, input, aspect_ratio, c.req.raw.signal,
         (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, { target, style, expression_name: input.expression_name }),
         diagnostics);
+      const hasAlpha = target !== 'avatar' && await hasTransparency(image.bytes);
+      c.req.raw.signal.throwIfAborted();
       const latest = get(id);
       const name = input.expression_name ? redactArtText(repos, input.expression_name) : target;
       const asset_path = saveCharacterArtFile(root, id, target, image.ext, image.bytes, name);
@@ -62,7 +73,9 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
       try {
         transaction(db, () => {
           characters.update(id, {
-            ...(target !== 'avatar' && { assets: [...latest.assets, { type: target === 'expression' ? 'emotion' : 'portrait', name, uri, ext: image.ext }] }),
+            ...(target !== 'avatar' && { assets: [...latest.assets, {
+              type: target === 'expression' ? 'emotion' : 'portrait', name, uri, ext: image.ext, has_alpha: hasAlpha,
+            }] }),
             ...(updateAvatar && { avatar_path: asset_path }),
           });
           if (old) clearDanglingVisualPaths(repos, [old]);

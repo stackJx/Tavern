@@ -1,13 +1,15 @@
 import type { Character, CharacterArtTarget } from '@tavern/shared';
+import { visualAnchorMaxLength } from '@tavern/shared';
 import { ImagePlus, Trash2, UserRound } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { charactersApi } from '../../api/characters';
 import type { CharacterDetail } from '../../api/characters';
 import { useAction } from '../../lib/actions';
 import { useCatalog } from '../../stores/catalog.store';
 import ArtGeneratorModal from '../illustrations/ArtGeneratorModal';
 import { ArtLightbox, ArtThumbnail } from '../illustrations/ArtPreview';
-import { Badge, Button, ConfirmDialog } from '../ui';
+import { Field } from '../Field';
+import { Badge, Button, Collapsible, ConfirmDialog, Textarea } from '../ui';
 
 export function CharacterArtTab({ card, onUpdated }: { card: Character; onUpdated: (card: CharacterDetail) => void }) {
   const [target, setTarget] = useState<CharacterArtTarget>();
@@ -15,12 +17,28 @@ export function CharacterArtTab({ card, onUpdated }: { card: Character; onUpdate
   const [deleting, setDeleting] = useState<{ name: string; uri: string }>();
   const { busy, run } = useAction();
   const refresh = useCatalog((state) => state.refresh);
+  const savedAnchor = typeof card.extensions.tavern_visual_anchor === 'string'
+    ? card.extensions.tavern_visual_anchor.slice(0, visualAnchorMaxLength) : '';
+  const [anchor, setAnchor] = useState(savedAnchor);
+  useEffect(() => setAnchor(savedAnchor), [savedAnchor, card.id]);
   const artwork = card.assets.flatMap((art) => {
     if (!['portrait', 'emotion'].includes(art.type) || !art.uri.startsWith('embedded://')) return [];
     try { return [{ ...art, path: card.id + '/' + decodeURIComponent(art.uri.slice('embedded://'.length)) }]; }
     catch { return []; }
   });
   return <div className="stack">
+    <Collapsible label="固定外观锚点（防跨图换脸）">
+      <div className="stack">
+        <Field label="外观锚点" hint="建议填写英文外观标签，例如发色、瞳色、服饰和标志性特征。">{(id) =>
+          <Textarea id={id} rows={3} maxLength={visualAnchorMaxLength} disabled={busy} value={anchor}
+            onChange={(event) => setAnchor(event.target.value)} />}</Field>
+        <Button size="sm" loading={busy} disabled={anchor.trim() === savedAnchor}
+          onClick={() => void run(async () => {
+            onUpdated(await charactersApi.saveVisualAnchor(card.id, anchor));
+            await refresh('characters');
+          }, '外观锚点已保存')}>保存外观锚点</Button>
+      </div>
+    </Collapsible>
     <div className="toolbar">
       <Button onClick={() => setTarget('portrait')}><ImagePlus />AI 生成立绘</Button>
       <Button onClick={() => setTarget('expression')}><ImagePlus />AI 生成表情差分</Button>

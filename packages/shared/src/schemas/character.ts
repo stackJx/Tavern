@@ -27,6 +27,7 @@ export const cardAssetSchema = z.looseObject({
   name: z.string(),
   ext: z.string().optional(),
 });
+export const visualAnchorMaxLength = 600;
 
 const cardV2Data = z.looseObject({ ...cardFields, character_book: z.looseObject({}).optional() });
 export const cardV2Schema = z.object({

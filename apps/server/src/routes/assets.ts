@@ -1,5 +1,5 @@
 import { mkdir, open, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
-import { extname, join, sep } from 'node:path';
+import { dirname, extname, join, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -52,7 +52,8 @@ export function assetRoutes({ characters, personas, chats, lorebooks, aiCreator 
         if (c.req.query('original') !== '1' && !c.req.header('range') && acceptsWebp(c.req.header('accept'))) {
           const compressed = await cachedLosslessWebp({
             source: path, size: info.size, mtimeMs: info.mtimeMs,
-            cacheRoot: join(assetRoot, '..', 'cache', 'image-webp'),
+            trustedRoot: dirname(assetRoot),
+            cacheRoot: join(dirname(assetRoot), 'cache', 'image-webp'),
             load: () => file.readFile(), cachedOnly: c.req.method === 'HEAD',
           });
           if (compressed) {

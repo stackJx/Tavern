@@ -171,6 +171,48 @@ describe('Provider and chat APIs', () => {
     return readEvents(parseSSE(response.body!, signal()));
   }
 
+  test('places the director instruction at the end of only the requested send and keeps it out of stored history', async () => {
+    await addProvider();
+    const { id } = await addChat();
+    const batches: PromptMessage[][] = [];
+    upstream = async (_url, init) => {
+      batches.push(JSON.parse(String(init?.body)).messages);
+      return streamResponse(sse(openAiChunk({ content: 'The door creaks.' }, 'stop')) + sse('[DONE]'));
+    };
+    const note = '让他注意到桌上的旧怀表';
+    const events = await collect(id, { mode: 'send', content: 'I open the door.', directorNote: '  ' + note + '  ' });
+    expect(events.map(({ event }) => event)).toContain('done');
+    expect(batches[0].at(-1)).toEqual({ role: 'system', content: '【仅本轮生效的导演指令】\n' + note });
+    expect(batches[0]).toContainEqual({ role: 'user', content: 'I open the door.' });
+    expect(JSON.stringify(createRepositories(db).chats.listActivePath(id))).not.toContain(note);
+    await collect(id, { mode: 'send', content: 'I look inside.' });
+    expect(JSON.stringify(batches[1])).not.toContain(note);
+  });
+
+  test('generates reply suggestions from at most four cleaned public dialogue messages', async () => {
+    await addProvider();
+    const { id } = await addChat();
+    const repo = createRepositories(db);
+    repo.chats.addMessage(id, 'user', 'Older clue');
+    repo.chats.addMessage(id, 'assistant', '*A sound*');
+    repo.chats.addMessage(id, 'user', 'Anyone there?');
+    repo.chats.addMessage(id, 'system', 'System history entry');
+    repo.chats.addMessage(id, 'assistant', '「Yes.」 <tavern_state>{"hidden":true}</tavern_state>');
+    repo.chats.addMessage(id, 'user', 'Are you hurt?');
+    upstream = async (_url, init) => {
+      const { messages } = JSON.parse(String(init?.body));
+      expect(JSON.parse(messages[1].content).dialogue).toEqual([
+        { role: 'assistant', content: 'A sound' }, { role: 'user', content: 'Anyone there?' },
+        { role: 'assistant', content: '「Yes.」' }, { role: 'user', content: 'Are you hurt?' },
+      ]);
+      return streamResponse(sse(openAiChunk({ content: JSON.stringify({ suggestions: ['Step closer.', 'I was worried.', 'Look at the door.'] }) }))
+        + sse('[DONE]'));
+    };
+    const response = await request('/chats/' + id + '/suggestions', 'POST');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ suggestions: ['Step closer.', 'I was worried.', 'Look at the door.'] });
+  });
+
   test('provider CRUD masks secrets, preserves blank key patches, and tests/caches models', async () => {
     const provider = await addProvider();
     expect(provider).toMatchObject({ has_api_key: true, api_key_masked: 'sk-***1234', extra_header_names: ['X-Custom'] });

@@ -1,5 +1,5 @@
-import type { PublicEmbeddingConfig, PublicImageProvider } from '@tavern/shared';
-import { FlaskConical, ImagePlus, Pencil, Trash2 } from 'lucide-react';
+import type { ImageModelOption, PublicEmbeddingConfig, PublicImageProvider } from '@tavern/shared';
+import { Download, FlaskConical, ImagePlus, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { imageApi } from '../../api/illustrations';
 import { vaultApi } from '../../api/vault';
@@ -21,7 +21,9 @@ function ImageEditor({ current, close }: { current?: PublicImageProvider; close:
   });
   const [key, setKey] = useState('');
   const [removeKey, setRemoveKey] = useState(false);
+  const [models, setModels] = useState<ImageModelOption[]>();
   const { run, busy } = useAction();
+  const discovery = useAction();
   const refresh = useCatalog((state) => state.refresh);
   const patch = (fields: Partial<typeof draft>) => setDraft((before) => ({ ...before, ...fields }));
   const styleOptions = styles.some(({ value }) => value === draft.default_style) ? styles : [...styles, { value: draft.default_style, label: draft.default_style }];
@@ -38,17 +40,35 @@ function ImageEditor({ current, close }: { current?: PublicImageProvider; close:
     }}>
       <Field label="服务名称">{(id) => <Input id={id} required value={draft.name} onChange={(event) => patch({ name: event.target.value })} />}</Field>
       <Field label="生图接口类型">{(id) => <Select id={id} label="生图接口类型" value={draft.type} options={optionsFrom(types)}
-        onChange={(type) => patch({ type, base_url: endpoints[type], default_model: '' })} />}</Field>
-      <Field label="生图服务地址">{(id) => <Input id={id} type="url" required value={draft.base_url} onChange={(event) => patch({ base_url: event.target.value })} />}</Field>
+        disabled={discovery.busy} onChange={(type) => { setModels(undefined); patch({ type, base_url: endpoints[type], default_model: '' }); }} />}</Field>
+      <Field label="生图服务地址">{(id) => <Input id={id} type="url" required value={draft.base_url} disabled={discovery.busy}
+        onChange={(event) => { setModels(undefined); patch({ base_url: event.target.value }); }} />}</Field>
       <Field label="生图 API 密钥">{(id) => <Input id={id} type="password" autoComplete="new-password" value={key} placeholder={current?.api_key_masked ?? ''}
-        disabled={removeKey} onChange={(event) => setKey(event.target.value)} />}</Field>
-      {current?.has_api_key && <Switch label="清除生图密钥" checked={removeKey} onChange={setRemoveKey} />}
-      <Field label={draft.type === 'comfyui' ? 'Checkpoint 文件名' : '默认生图模型'}>{(id) =>
-        <Input id={id} value={draft.default_model} required={draft.type === 'comfyui'} onChange={(event) => patch({ default_model: event.target.value })} />}</Field>
+        disabled={removeKey || discovery.busy} onChange={(event) => { setModels(undefined); setKey(event.target.value); }} />}</Field>
+      {current?.has_api_key && <Switch label="清除生图密钥" checked={removeKey} disabled={discovery.busy}
+        onChange={(clear) => { setModels(undefined); setRemoveKey(clear); }} />}
+      <Field label={draft.type === 'comfyui' ? 'Checkpoint 文件名' : '默认生图模型'}
+        hint={draft.type !== 'comfyui' && !draft.default_model.trim()
+          ? `留空默认 ${draft.type === 'gemini' ? 'gemini-2.5-flash-image' : 'gpt-image-1'}。使用聚合服务时，可先拉取模型确认模型名。` : undefined}>{(id) =>
+        <div className="image-model-input">
+          <Input id={id} value={draft.default_model} required={draft.type === 'comfyui'} onChange={(event) => patch({ default_model: event.target.value })} />
+          <Button loading={discovery.busy} disabled={busy || !draft.base_url.trim()} onClick={() => void discovery.run(async () => {
+            const { models } = await imageApi.discoverModels({ type: draft.type, base_url: draft.base_url,
+              provider_id: current?.id, api_key: removeKey ? '' : key.trim() || undefined });
+            setModels(models);
+          })}><Download />拉取模型</Button>
+        </div>}</Field>
+      {models && (models.length ? <Field label="已发现的模型">{(id) =>
+        <Select id={id} label="已发现的模型" placeholder="搜索或选择模型" searchable
+          value={models.some(({ id }) => id === draft.default_model) ? draft.default_model : ''}
+          options={models.map(({ id, label, isImage }) => ({ value: id, label: label && label !== id ? `${label} · ${id}` : id,
+            detail: isImage ? <Badge>生图</Badge> : undefined }))}
+          onChange={(default_model) => patch({ default_model })} />}</Field>
+        : <p className="muted text-sm" role="status">服务未返回可用模型，可以手动输入模型 ID。</p>)}
       <Field label="默认画风">{(id) => <Select id={id} label="默认画风" value={draft.default_style} options={styleOptions}
         onChange={(default_style) => patch({ default_style })} />}</Field>
       <Switch label="设为默认生图服务" checked={draft.is_default} onChange={(is_default) => patch({ is_default })} />
-      <Button type="submit" variant="primary" loading={busy}>保存生图服务</Button>
+      <Button type="submit" variant="primary" loading={busy} disabled={discovery.busy}>保存生图服务</Button>
     </form>
   </Dialog>;
 }
@@ -89,6 +109,7 @@ export default function MediaSettings({ embedded = false }: { embedded?: boolean
   const [remove, setRemove] = useState<PublicImageProvider>();
   const [config, setConfig] = useState<PublicEmbeddingConfig>();
   const [failed, setFailed] = useState(false);
+  const [tests, setTests] = useState<Record<string, Awaited<ReturnType<typeof imageApi.testProvider>>>>({});
   const providers = useCatalog((state) => state.imageProviders);
   const refresh = useCatalog((state) => state.refresh);
   const { run, busy } = useAction();
@@ -102,9 +123,17 @@ export default function MediaSettings({ embedded = false }: { embedded?: boolean
         <div className="toolbar"><strong className="break-text">{provider.name}</strong><Badge>{types[provider.type]}</Badge>{provider.is_default && <Badge>默认</Badge>}</div>
         <div className="toolbar">
           <Button onClick={() => setEditor(provider)}><Pencil />编辑</Button>
-          <Button disabled={busy} onClick={() => void run(() => imageApi.testProvider(provider.id), '生图测试通过')}><FlaskConical />测试生图</Button>
+          <Button disabled={busy} onClick={() => void run(async () => {
+            const result = await imageApi.testProvider(provider.id);
+            setTests((before) => ({ ...before, [provider.id]: result }));
+          }, '生图测试通过')}><FlaskConical />测试生图</Button>
           <Button size="icon" variant="ghost" aria-label={'删除生图服务 ' + provider.name} onClick={() => setRemove(provider)}><Trash2 /></Button>
         </div>
+        {tests[provider.id] && <div className="toolbar image-test-result">
+          {tests[provider.id].previewDataUrl && <img src={tests[provider.id].previewDataUrl} alt="测试生成的插画" width={96} height={96} />}
+          <span className="muted text-sm">最近一次成功测试 · {tests[provider.id].format.toUpperCase()} · {tests[provider.id].bytes.toLocaleString()} 字节
+            {tests[provider.id].durationMs !== undefined && ` · ${tests[provider.id].durationMs} ms`}</span>
+        </div>}
       </div>)}
     {!embedded && (config ? <EmbeddingForm initial={config} /> : failed ? <p role="alert">无法加载回忆检索设置。</p> : <Skeleton lines={2} />)}
     {editor && <ImageEditor current={editor === 'new' ? undefined : editor} close={() => setEditor(undefined)} />}

@@ -1,6 +1,6 @@
-import type { BatchDeleteResult, Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PacingConfig, PromptPreview, RegenerateHint, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
+import type { BatchDeleteResult, Chat, ChatDetail, ChatParticipant, ChatVaultConfig, GroupConfig, ChatMemory, ChatMemoryDetail, ChatTree, MemoryConfig, Message, MessageState, PacingConfig, PromptPreview, RegenerateHint, ReplySuggestionsResponse, StateValue, StreamRequest, VisualConfig } from '@tavern/shared';
 import { chatDisplay } from './player-display';
-import { apiPath, consumeStream, json, segment } from './client';
+import { apiPath, consumeStream, json, request, segment } from './client';
 
 const path = (id: string) => '/chats/' + segment(id);
 export type ChatPatch = Omit<Partial<Chat>, 'memory_config' | 'visual_config' | 'group_config' | 'vault_config' | 'pacing_config'> & {
@@ -60,6 +60,10 @@ export const chatsApi = {
   abortMemory: (id: string) => json<{ ok: boolean; aborted: boolean }>(memory(id) + '/abort', 'POST'),
   preview: (id: string, draftUserMessage?: string, signal?: AbortSignal) =>
     json<PromptPreview>(path(id) + '/preview-prompt', 'POST', { draftUserMessage }, signal),
+  async suggestions(id: string, signal?: AbortSignal): Promise<ReplySuggestionsResponse> {
+    const response = await request(path(id) + '/suggestions', 'POST', undefined, signal);
+    return response.status === 204 ? { suggestions: [] } : response.json();
+  },
   stream: (id: string, input: ChatStreamInput, signal: AbortSignal, receive: Parameters<typeof consumeStream>[3]) =>
     consumeStream(messages(id) + '/stream', input, signal, receive),
   abort: (id: string) => json<{ aborted: boolean }>(messages(id) + '/abort', 'POST'),

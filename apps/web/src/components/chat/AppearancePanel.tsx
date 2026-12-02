@@ -13,15 +13,15 @@ import { AmbienceLibrary } from './AmbienceLibrary';
 import { portraitOptions } from './chat-visuals';
 
 export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
-  const { patch, generation } = useChat();
+  const { patch, load, generation, previewVisual } = useChat();
+  const preview = useChat((state) => state.visualPreviews[chat.id]);
   const [open, setOpen] = useState(false);
   const [assets, setAssets] = useState<Background[]>();
-  const [visual, setVisual] = useState(chat.visual_config);
+  const visual = { ...chat.visual_config, ...preview };
   const [confirm, setConfirm] = useState<Confirm>();
   const { run, busy } = useAction();
   const locked = busy || generation?.id === chat.id;
 
-  useEffect(() => setVisual(chat.visual_config), [chat.visual_config]);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -29,7 +29,7 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
       .catch((error) => { if (!controller.signal.aborted) reportError(error); });
     return () => controller.abort();
   }, [open]);
-  const update = (fields: Partial<VisualConfig>) => setVisual((current) => ({ ...current, ...fields }));
+  const update = (fields: Partial<VisualConfig>, debounce = false) => previewVisual(chat.id, fields, debounce);
   const portraits = portraitOptions(chat.character);
   const background = assets?.find(({ path }) => path === visual.background_path);
   const samples = [...(assets?.map(({ name, path }) => ({ label: name, value: path })) ?? []),
@@ -52,39 +52,37 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
             const uploaded = await backgroundsApi.upload(file);
             setAssets((before) => [...(before ?? []), uploaded]);
             update({ background_path: uploaded.path });
-            await patch(chat.id, { visual_config: { background_path: uploaded.path } });
           }, '背景已上传')}><Upload />上传背景</FileButton>
           {background && <Button variant="ghost" disabled={locked} onClick={() => setConfirm({
             title: '删除这个背景？', description: '该背景将从素材列表移除。', label: '删除背景', action: async () => {
               await backgroundsApi.remove(background.name);
               setAssets((before) => before?.filter(({ name }) => name !== background.name));
-              update({ background_path: null });
-              if (chat.visual_config.background_path === background.path) await patch(chat.id, { visual_config: { background_path: null } });
+              if (useChat.getState().id === chat.id) await load(chat.id);
             },
           })}><Trash2 />删除背景</Button>}
         </div>
         {visual.background_path && <>
-          <Slider label="背景模糊" min={0} max={24} value={visual.background_blur} onChange={(value) => { if (value !== undefined) update({ background_blur: value }); }} />
-          <Slider label="遮罩暗度（%）" min={10} max={95} value={Math.round(visual.background_dim * 100)}
-            onChange={(value) => { if (value !== undefined) update({ background_dim: value / 100 }); }} />
+          <Slider label="背景模糊" min={0} max={24} value={visual.background_blur} disabled={locked}
+            onChange={(value) => { if (value !== undefined) update({ background_blur: value }, true); }} />
+          <Slider label="遮罩暗度（%）" min={10} max={95} value={Math.round(visual.background_dim * 100)} disabled={locked}
+            onChange={(value) => { if (value !== undefined) update({ background_dim: value / 100 }, true); }} />
         </>}
         <Field label="桌面立绘">{(id) => <Select id={id} label="桌面立绘" value={visual.portrait_mode} disabled={locked}
           options={[{ value: 'off', label: '关闭' }, { value: 'side', label: '侧边立绘' }, { value: 'overlay', label: '叠加立绘' }]}
           onChange={(portrait_mode) => update({ portrait_mode })} />}</Field>
-        {visual.portrait_mode !== 'off' && <>
+        {(visual.portrait_mode !== 'off' || visual.vn_mode) && <>
           <Field label="立绘素材">{(id) => <Select id={id} label="立绘素材" value={visual.portrait_asset_path ?? ''} disabled={locked}
             options={[{ value: '', label: '使用主头像' }, ...portraits.map(({ name, path }) => ({ label: name, value: path }))]}
             onChange={(value) => update({ portrait_asset_path: value || null })} />}</Field>
           <Switch label="自动切换表情差分" checked={visual.auto_expression} disabled={locked} onChange={(auto_expression) => update({ auto_expression })} />
         </>}
+        <Field label="立绘融合边框">{(id) => <Select id={id} label="立绘融合边框" value={visual.portrait_frame} disabled={locked}
+          options={[{ value: 'auto', label: '自动适配' }, { value: 'none', label: '无边框透明' },
+            { value: 'soft', label: '柔光羽化' }, { value: 'card', label: '角色立绘卡' }]}
+          onChange={(portrait_frame) => update({ portrait_frame })} />}</Field>
         <Switch label="视觉小说剧场" checked={chat.visual_config.vn_mode} disabled={locked}
           onChange={(vn_mode) => void save({ vn_mode })} />
         <AmbienceLibrary chat={chat} locked={locked} />
-        <Button disabled={locked || JSON.stringify(visual) === JSON.stringify(chat.visual_config)}
-          onClick={() => {
-            const { vn_mode: _vn, ambience_path: _track, ambience_volume: _volume, ...fields } = visual;
-            void save(fields);
-          }}>保存外观</Button>
       </div>
     </Collapsible>
     <ConfirmDialog confirm={confirm} onClose={() => setConfirm(undefined)} />

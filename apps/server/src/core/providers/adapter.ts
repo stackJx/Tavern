@@ -23,8 +23,55 @@ export interface LLMProviderAdapter {
 export type Fetch = typeof globalThis.fetch;
 
 export class UpstreamError extends Error {
-  constructor(readonly status?: number) {
-    super(status ? `Provider returned HTTP ${status}` : 'Could not read the provider response');
+  constructor(readonly status?: number, readonly detail?: string) {
+    super(status ? `Provider returned HTTP ${status}${detail ? `: ${detail}` : ''}` : 'Could not read the provider response');
+  }
+}
+
+export function redactUpstreamText(text: string, headers: Headers) {
+  const secrets = Array.from(headers, ([name, value]) => ['accept', 'content-type'].includes(name)
+    ? '' : name === 'authorization' ? value.replace(/^(?:Bearer|Basic)\s+/i, '') : value)
+    .filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const secret of secrets) text = text.replaceAll(secret, '[redacted]');
+  return text.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk-[\w-]{12,}|AIza[\w-]{20,})\b/g, '[redacted]')
+    .replace(/([?&](?:key|token|secret|api_key)=)[^&\s"']+/gi, '$1[redacted]')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@');
+}
+
+async function errorDetail(response: Response, headers: Headers, signal: AbortSignal) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const limit = 4096;
+  const bytes = new Uint8Array(limit);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(1000)]);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  deadline.addEventListener('abort', cancel, { once: true });
+  let size = 0;
+  try {
+    while (size < limit && !deadline.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const part = value.subarray(0, limit - size);
+      bytes.set(part, size);
+      size += part.length;
+    }
+    if (deadline.aborted) return;
+    let detail = new TextDecoder().decode(bytes.subarray(0, size));
+    try {
+      const parsed = asRecord(JSON.parse(detail));
+      detail = stringValue(asRecord(parsed.error).message ?? parsed.message ?? parsed.detail) ?? '';
+    } catch {
+      if (size === limit) detail = detail.replace(/\S+$/, '');
+    }
+    detail = redactUpstreamText(detail, headers).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+    return detail.slice(0, 240) || undefined;
+  } catch {
+    return;
+  } finally {
+    deadline.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
   }
 }
 
@@ -35,8 +82,7 @@ export async function fetchUpstream(fetcher: Fetch, url: URL, headers: Headers, 
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new UpstreamError(response.status);
+    throw new UpstreamError(response.status, await errorDetail(response, headers, signal));
   }
   return response;
 }
@@ -80,7 +126,7 @@ export function connectionTester(discoverModels: LLMProviderAdapter['discoverMod
     } catch (error) {
       return {
         ok: false, latencyMs: elapsed(),
-        message: error instanceof UpstreamError ? error.message : 'Provider connection failed',
+        message: error instanceof UpstreamError ? new UpstreamError(error.status).message : 'Provider connection failed',
       };
     }
   };

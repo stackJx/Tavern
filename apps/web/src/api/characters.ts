@@ -1,4 +1,5 @@
 import type { BatchDeleteCharactersInput, BatchDeleteResult, Character, CharacterDeleteImpact, CharacterArtGenerateInput, CharacterArtPromptInput, Chat, Lorebook } from '@tavern/shared';
+import { visualAnchorMaxLength } from '@tavern/shared';
 import { playerCard } from './player-display';
 import { apiPath, json, segment, upload } from './client';
 
@@ -11,6 +12,10 @@ export const charactersApi = {
   get: (id: string) => json<CharacterDetail>(path(id)),
   create: (input: object) => json<CharacterDetail>('/characters', 'POST', input),
   update: (id: string, input: Partial<CharacterDetail>) => json<CharacterDetail>(path(id), 'PATCH', input),
+  async saveVisualAnchor(id: string, text: string) {
+    const { extensions } = await charactersApi.get(id);
+    return charactersApi.update(id, { extensions: { ...extensions, tavern_visual_anchor: text.trim().slice(0, visualAnchorMaxLength) } });
+  },
   deleteImpact: (id: string, signal?: AbortSignal) => json<CharacterDeleteImpact>(path(id) + '/delete-impact', 'GET', undefined, signal),
   remove: (id: string, options?: { force: boolean; deleteEmbeddedLorebook: boolean }) =>
     json(path(id) + (options ? '?' + new URLSearchParams({

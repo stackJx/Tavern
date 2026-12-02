@@ -23,6 +23,7 @@ interface AssemblyInput {
   history: readonly PromptMessage[];
   lorebooks: readonly LorebookWithEntries[];
   pacingDirective?: string;
+  directorNote?: string;
   counter?: TokenCounter;
   modelInfo?: ProviderModelInfo;
   now?: Date;
@@ -150,6 +151,7 @@ export function assemblePrompt(input: AssemblyInput): PromptPreview {
   insertState();
 
   if (input.secrecy) blocks.push(createMessage('system', input.secrecy, 'prompt_shield'));
+  if (input.directorNote) blocks.push(createMessage('system', '【仅本轮生效的导演指令】\n' + input.directorNote, 'director_note'));
   const fixedTokens = sumTokens(blocks.filter((block) => block !== 'history'));
   const depthTokens = sumTokens(depthEntries.map(({ message }) => message));
   const budget = Math.max(modelWindow ? 0 : 256, contextWindow - maxResponseTokens - fixedTokens - depthTokens);

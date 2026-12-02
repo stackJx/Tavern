@@ -6,6 +6,7 @@ import { generateImage } from '../core/image-gen/index.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { ApiError, requireFound } from './http.js';
+import { imageUpstreamContext, toImageUpstreamApiError } from './image-upstream.js';
 
 export async function renderArt(repos: Repositories, fetcher: Fetch,
   input: { provider_id?: string; prompt?: string }, ratio: ArtAspectRatio, request: AbortSignal,
@@ -32,10 +33,10 @@ export async function renderArt(repos: Repositories, fetcher: Fetch,
     });
     return { ...picture, prompt, fallback: description.fallback };
   } catch (error) {
+    const failure = toImageUpstreamApiError(error, provider);
     const duration_ms = Math.round(performance.now() - started);
     if (!request.aborted) {
-      const code = error instanceof ApiError ? error.code : 'IMAGE_UPSTREAM';
-      const status = error instanceof ApiError ? error.status : 502;
+      const { code, status } = failure;
       diagnostics?.recordMetric({
         kind: 'image_gen',
         name: `renderArt:${provider.type}`,
@@ -52,15 +53,13 @@ export async function renderArt(repos: Repositories, fetcher: Fetch,
           source: 'server_upstream',
           request_id: requestId,
           code,
-          message: error instanceof Error ? error.message : 'Image generation upstream failed',
-          stack: error instanceof Error ? (error.stack ?? null) : null,
+          message: failure.message,
           status_code: status,
           duration_ms,
-          context: { provider_type: provider.type, ratio },
+          context: { ...imageUpstreamContext(error, provider), ratio },
         });
       }
     }
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(502, 'IMAGE_UPSTREAM', 'The provider did not return a valid image');
+    throw failure;
   }
 }

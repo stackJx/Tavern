@@ -35,12 +35,19 @@ const promptFields = {
   first_mes: '默认开场白', system_prompt: '系统提示词', post_history_instructions: '历史后置指令', mes_example: '示例对话',
 } as const;
 
-function CharacterForm({ current, close }: { current?: CharacterDetail; close: () => void }) {
+function editableDraft(current?: CharacterDetail): Draft {
+  if (!current) return blank;
+  return Object.fromEntries(Object.keys(blank).map((key) => [key, current[key as keyof Draft]])) as Draft;
+}
+
+function CharacterForm({ current, close, initialTab, onSaved }: {
+  current?: CharacterDetail; close: () => void; initialTab: 'basic' | 'state'; onSaved?: () => void | Promise<void>;
+}) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
   const { lorebooks, refresh } = useCatalog();
   const navigate = useUI((state) => state.navigate);
-  const [tab, setTab] = useState('basic');
-  const [draft, setDraft] = useState<Draft>(current ?? blank);
+  const [tab, setTab] = useState<string>(initialTab);
+  const [draft, setDraft] = useState(() => editableDraft(current));
   const [avatar, setAvatar] = useState(current?.avatar_path);
   const [artCard, setArtCard] = useState(current);
   const [avatarArt, setAvatarArt] = useState(false);
@@ -72,6 +79,7 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
         if (id) await charactersApi.update(id, draft);
         else await charactersApi.create(draft);
         await refresh('characters', 'lorebooks');
+        await onSaved?.();
         close();
       }, id ? '角色已保存' : '角色已创建');
     }}>
@@ -146,7 +154,9 @@ function CharacterForm({ current, close }: { current?: CharacterDetail; close: (
   </>;
 }
 
-export function CharacterDetailDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+export function CharacterDetailDrawer({ id, onClose, initialTab = 'basic', onSaved }: {
+  id: string; onClose: () => void; initialTab?: 'basic' | 'state'; onSaved?: () => void | Promise<void>;
+}) {
   const create = id === 'new';
   const [current, setCurrent] = useState<CharacterDetail>();
   const [error, setError] = useState('');
@@ -164,7 +174,8 @@ export function CharacterDetailDrawer({ id, onClose }: { id: string; onClose: ()
   return <><Drawer open onOpenChange={(open) => { if (!open) onClose(); }} title={create ? '新建角色' : current?.name ?? '编辑角色'} className="character-detail">
     {current && <div className="toolbar mb-3"><Button onClick={() => setAi(true)}><Sparkles />AI 多轮打磨</Button></div>}
     {error ? <div className="stack"><p role="alert">{error}</p><Button onClick={() => setRetry((value) => value + 1)}>重试</Button></div>
-      : current || create ? <CharacterForm key={current?.updated_at ?? id} current={current} close={onClose} /> : <Skeleton lines={6} />}
+      : current || create ? <CharacterForm key={current?.updated_at ?? id} current={current} close={onClose}
+        initialTab={initialTab} onSaved={onSaved} /> : <Skeleton lines={6} />}
   </Drawer>
     {ai && current && <Suspense fallback={null}><AiCreatorModal mode="character" characterId={current.id}
       onApply={() => setRetry((value) => value + 1)} close={() => setAi(false)} /></Suspense>}

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import sharp from 'sharp';
 
 const maxInputBytes = 20 * 1024 * 1024;
@@ -36,9 +36,23 @@ export async function losslessWebp(bytes: Buffer): Promise<Buffer | undefined> {
   return result;
 }
 
-async function cacheDirectory(directory: string) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  if (await realpath(directory) !== resolve(directory)) throw new Error('Invalid image cache directory');
+async function cacheDirectory(root: string, directory: string) {
+  const child = relative(root, directory);
+  if (!child || isAbsolute(child) || child === '..' || child.startsWith('..' + sep)) {
+    throw new Error('Invalid image cache directory');
+  }
+  const base = await realpath(root);
+  let current = base;
+  for (const segment of child.split(sep)) {
+    current = join(current, segment);
+    await mkdir(current, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (!(await lstat(current)).isDirectory() || await realpath(current) !== current) {
+      throw new Error('Invalid image cache directory');
+    }
+  }
+  return current;
 }
 
 async function prune(directory: string, reserve: number) {
@@ -56,15 +70,16 @@ async function prune(directory: string, reserve: number) {
 /** Cache keyed by source identity/stat signature; bounded concurrency and disk space. Errors fall back to original. */
 export async function cachedLosslessWebp(options: {
   source: string; size: number; mtimeMs: number; cacheRoot: string;
-  load: () => Promise<Buffer>; cachedOnly?: boolean;
+  load: () => Promise<Buffer>; cachedOnly?: boolean; trustedRoot?: string;
 }): Promise<Buffer | undefined> {
   if (options.size > maxInputBytes || options.size < 12) return;
   // Version plus identity/stat signature invalidates derivatives after source replacement.
   const key = createHash('sha256').update(JSON.stringify(['lossless-v1', options.source, options.size, options.mtimeMs])).digest('hex');
-  const directory = resolve(options.cacheRoot);
-  const path = join(directory, key + '.webp');
+  const configured = resolve(options.cacheRoot);
+  const root = resolve(options.trustedRoot ?? dirname(configured));
   try {
-    await cacheDirectory(directory);
+    const directory = await cacheDirectory(root, configured);
+    const path = join(directory, key + '.webp');
     // Never follow a substituted cache symlink.
     if (await realpath(path).catch(() => '') === path) {
       const info = await stat(path);
@@ -83,6 +98,7 @@ export async function cachedLosslessWebp(options: {
         const bytes = await options.load();
         if (bytes.length !== options.size) return;
         const encoded = await losslessWebp(bytes);
+        if (await cacheDirectory(root, configured) !== directory) return;
         await prune(directory, encoded?.length ?? 0);
         if (!encoded) {
           await writeFile(skip, '', { flag: 'wx', mode: 0o600 }).catch(() => {});

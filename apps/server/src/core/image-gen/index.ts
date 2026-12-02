@@ -1,8 +1,9 @@
 import { randomInt } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import type { GenerateIllustrationRequest, ImageProvider, PublicImageProvider } from '@tavern/shared';
+import { imageModelOptionSchema } from '@tavern/shared';
+import type { GenerateIllustrationRequest, ImageModelOption, ImageProvider, PublicImageProvider } from '@tavern/shared';
 import { validatePng } from '../card-parser/png-chunks.js';
-import { asList, asRecord, endpoint, fetchUpstream, providerHeaders } from '../providers/adapter.js';
+import { asList, asRecord, endpoint, fetchUpstream, providerHeaders, redactUpstreamText } from '../providers/adapter.js';
 import type { Fetch } from '../providers/adapter.js';
 import { boundedResponse, downloadImage, maxImageBytes } from './download.js';
 
@@ -37,13 +38,57 @@ const decodeImage = (data: string) => {
 
 function comfyEndpoint(base: string, path: string) {
   const url = new URL(base);
-  url.pathname = url.pathname.replace(/\/(?:prompt|view)\/?$/, '').replace(/\/+$/, '') + '/' + path;
+  url.pathname = url.pathname.replace(/\/(?:prompt|view|object_info(?:\/CheckpointLoaderSimple)?)\/?$/, '').replace(/\/+$/, '') + '/' + path;
   return url;
 }
 
 async function jsonUpstream(fetcher: Fetch, url: URL, headers: Headers, signal: AbortSignal, body?: object, limit = 22 * 1024 * 1024) {
   const response = await fetchUpstream(fetcher, url, headers, signal, body);
   return asRecord(JSON.parse((await boundedResponse(response, limit)).toString('utf8')));
+}
+
+const imageModelPattern = /image|imagen|dall[-_]?e|novelai|flux|stable[-_ ]?diffusion|sdxl|midjourney|(?:^|[-_/])recraft/i;
+
+function imageHeaders(provider: Pick<ImageProvider, 'type' | 'api_key' | 'extra_headers'>) {
+  const gemini = provider.type === 'gemini';
+  const headers = providerHeaders(provider, provider.api_key ? gemini
+    ? { 'x-goog-api-key': provider.api_key } : { Authorization: 'Bearer ' + provider.api_key } : {});
+  if (gemini) headers.delete('Authorization');
+  return headers;
+}
+
+export async function discoverImageModels(fetcher: Fetch,
+  provider: Pick<ImageProvider, 'type' | 'base_url' | 'api_key' | 'extra_headers'>, signal: AbortSignal) {
+  const { type, base_url } = provider;
+  const url = type === 'comfyui' ? comfyEndpoint(base_url, 'object_info/CheckpointLoaderSimple')
+    : type === 'gemini' ? endpoint(base_url, 'v1beta', 'models', ['models'])
+      : endpoint(base_url, 'v1', 'models', ['images/generations', 'models']);
+  const headers = imageHeaders(provider);
+  const result = await jsonUpstream(fetcher, url, headers, AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    undefined, 2 * 1024 * 1024);
+  const checkpoint = asRecord(asRecord(asRecord(result.CheckpointLoaderSimple).input).required).ckpt_name;
+  const candidates = type === 'comfyui' ? asList(asList(checkpoint)[0]).map((id) => ({ id, isImage: true }))
+    : type === 'gemini' ? asList(result.models).map((candidate) => {
+      const item = asRecord(candidate);
+      const id = typeof item.name === 'string' ? item.name.replace(/^models\//, '') : '';
+      const isImage = imageModelPattern.test(id) || asList(item.supportedGenerationMethods)
+        .some((method) => typeof method === 'string' && /image|imagen/i.test(method));
+      return { id, label: item.displayName, isImage };
+    }).filter(({ isImage }) => isImage)
+    : asList(result.data).map((candidate) => {
+      const { id, name, type } = asRecord(candidate);
+      return { id, label: typeof name === 'string' && name.trim() ? name : undefined,
+        isImage: type === 'image' || (typeof id === 'string' && imageModelPattern.test(id)) };
+    });
+  const models = new Map<string, ImageModelOption>();
+  for (const candidate of candidates) {
+    const option = imageModelOptionSchema.safeParse(candidate);
+    if (!option.success) continue;
+    const { id, label, isImage } = option.data;
+    if (redactUpstreamText(id, headers) !== id) continue;
+    if (!models.has(id) || isImage) models.set(id, { id, label: label && redactUpstreamText(label, headers), isImage });
+  }
+  return [...models.values()].sort((a, b) => Number(b.isImage) - Number(a.isImage));
 }
 
 async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string, width: number, height: number, headers: Headers, signal: AbortSignal) {
@@ -84,9 +129,7 @@ export async function generateImage(fetcher: Fetch, provider: ImageProvider, tex
   aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal) {
   const gemini = provider.type === 'gemini';
   const model = provider.default_model.replace(/^models\//, '');
-  const headers = providerHeaders(provider, provider.api_key ? gemini
-    ? { 'x-goog-api-key': provider.api_key } : { Authorization: 'Bearer ' + provider.api_key } : {});
-  if (gemini) headers.delete('Authorization');
+  const headers = imageHeaders(provider);
   headers.set('Content-Type', 'application/json');
   const [width, height] = sizes[aspectRatio];
   let bytes: Buffer;

@@ -85,6 +85,7 @@ export const visualConfigSchema = z.object({
   background_blur: z.int().min(0).max(24).default(6),
   background_dim: z.number().min(0.1).max(0.95).default(0.68),
   portrait_mode: z.enum(['off', 'side', 'overlay']).default('off'),
+  portrait_frame: z.enum(['auto', 'none', 'soft', 'card']).default('auto'),
   portrait_asset_path: z.string().nullable().default(null),
   auto_expression: z.boolean().default(false),
 });
@@ -166,11 +167,16 @@ export const messageSchema = z.object({
   ...timestamps,
 });
 export const streamRequestSchema = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('send'), content: z.string().refine((content) => content.trim().length > 0), parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional() }),
+  z.object({ mode: z.literal('send'), content: z.string().refine((content) => content.trim().length > 0),
+    parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional(), directorNote: z.string().trim().max(500).optional() }),
   z.object({ mode: z.literal('group_next'), speakerCharacterId: idSchema.optional() }),
   z.object({ mode: z.literal('regenerate'), targetMessageId: idSchema.optional(), strategy: z.enum(['auto', 'swipe', 'branch']).default('auto'), hint: regenerateHintSchema.optional() }),
   z.object({ mode: z.literal('continue') }),
 ]);
+export const replySuggestionsResponseSchema = z.object({
+  suggestions: z.array(z.string().trim().min(1).max(200)).max(3),
+});
+export type ReplySuggestionsResponse = z.infer<typeof replySuggestionsResponseSchema>;
 export const usageSchema = z.object({
   promptTokens: z.number().optional(),
   completionTokens: z.number().optional(),
@@ -211,7 +217,7 @@ export interface ChatSseEvents {
 
 export const promptPreviewRequestSchema = z.object({ draftUserMessage: z.string().optional() });
 export type PromptMessage = { role: Role; content: string };
-export type PromptSource = PromptBlock['identifier'] | 'history' | 'lore_at_depth' | 'author_note' | 'state_context' | 'group_cast' | 'memory_vault' | 'pacing_control' | 'prompt_shield';
+export type PromptSource = PromptBlock['identifier'] | 'history' | 'lore_at_depth' | 'author_note' | 'state_context' | 'group_cast' | 'memory_vault' | 'pacing_control' | 'prompt_shield' | 'director_note';
 export type InspectedMessage = PromptMessage & { source: PromptSource; tokens: number };
 export interface PromptPreview {
   messages: InspectedMessage[];

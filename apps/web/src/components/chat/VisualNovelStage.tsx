@@ -1,7 +1,8 @@
 import type { ChatDetail, Message } from '@tavern/shared';
-import { ChevronLeft, ChevronRight, FileText, RefreshCw, Square, Theater, Volume2 } from 'lucide-react';
+import { stateEnabled } from '@tavern/shared/state-utils';
+import { ChevronLeft, ChevronRight, EyeOff, FileText, RefreshCw, Square, Theater, Volume2 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { assetUrl } from '../../api/client';
 import { useAction } from '../../lib/actions';
 import { useCatalog } from '../../stores/catalog.store';
@@ -9,13 +10,16 @@ import { useChat } from '../../stores/chat.store';
 import { speechProvider, useSpeech } from '../../stores/speech.store';
 import { Avatar } from '../Avatar';
 import { IllustrationControls, illustrationsFor } from '../illustrations/IllustrationControls';
+import { GenerationStatus } from './GenerationStatus';
 import { useRegexDisplay } from '../regex/use-regex-display';
 import { Badge, Button, Dialog, Tooltip } from '../ui';
 import { AmbienceControls } from './AmbienceControls';
-import { activeSpeaker, chosenPortrait, displayPath, splitStoryBeats } from './chat-visuals';
+import { chatShortcutBlocked } from './chat-shortcuts';
+import { activeSpeaker, chosenPortrait, displayPath, portraitFrameClass, splitStoryBeats } from './chat-visuals';
 import { Composer } from './Composer';
 
 const Markdown = lazy(() => import('./Markdown'));
+const StateHudPanel = lazy(() => import('../state/StateHudPanel'));
 function Dialogue({ text }: { text: string }) {
   return <Suspense fallback={<p className="pre-wrap">{text}</p>}><Markdown>{text}</Markdown></Suspense>;
 }
@@ -47,7 +51,12 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   const [records, setRecords] = useState(false);
   const [beatIndex, setBeatIndex] = useState(0);
   const [showFullBeat, setShowFullBeat] = useState(false);
+  const [gallery, setGallery] = useState(false);
   const dialogue = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  const hideInterface = useRef<HTMLButtonElement>(null);
+  const restoreInterface = useRef<HTMLButtonElement>(null);
+  const wasGallery = useRef(false);
   const messages = chat.messages;
   const currentIndex = target ? messages.findIndex(({ id }) => id === target) : -1;
   const index = currentIndex >= 0 ? currentIndex : messages.length - 1;
@@ -60,7 +69,10 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
     }
   }, [chat.illustrations, messages, index]);
   const background = assetUrl(latestArt?.asset_path ?? chat.visual_config.background_path);
-  const portrait = assetUrl(chosenPortrait({ ...chat, character: speaker }, true, current));
+  const portraitItem = chosenPortrait({ ...chat, character: speaker }, true, current);
+  const portrait = assetUrl(portraitItem?.path);
+  const config = chat.character.state_config;
+  const showHud = stateEnabled(config, chat.state_enabled) && config.hud_position === 'top';
   const prepared = useMemo(() => displayPath(chat), [chat.messages, chat.character, chat.speakers, chat.chat_mode]);
   const rendered = useRegexDisplay(prepared, chat.regex_scripts, chat.chat_mode === 'group' ? chat.character.id : undefined);
   const display = (message: Message, position: number) => rendered?.get(message.id) ?? prepared[position]?.content ?? message.content;
@@ -87,24 +99,30 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   }, [current?.id, current?.active_swipe_index, beatIndex, showFullBeat]);
 
   useEffect(() => {
-    if (!pagingActive) return;
+    if (gallery) restoreInterface.current?.focus();
+    else if (wasGallery.current) hideInterface.current?.focus();
+    wasGallery.current = gallery;
+  }, [gallery]);
+
+  useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== ' ' && event.key !== 'ArrowRight') return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) {
-        const tag = active.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return;
-        if (event.key === ' ' && active.closest('button, a, [role="button"], [role="menuitem"], [role="switch"]')) return;
+      if (chatShortcutBlocked(event)) return;
+      if ((event.key.toLowerCase() === 'h' || (gallery && event.key === 'Escape')) && !event.repeat) {
+        event.preventDefault();
+        setGallery(!gallery);
+        return;
       }
-      if (document.querySelector('[role="dialog"]')) return;
+      if (gallery || !pagingActive) return;
+      if (event.key !== ' ' && event.key !== 'ArrowRight') return;
+      const active = document.activeElement;
+      if (event.key === ' ' && active?.closest('button, a, [role="button"], [role="menuitem"], [role="switch"]')) return;
       if (safeBeat >= beats.length - 1) return;
       event.preventDefault();
       setBeatIndex((value) => Math.min(beats.length - 1, value + 1));
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pagingActive, safeBeat, beats.length]);
+  }, [gallery, pagingActive, safeBeat, beats.length]);
 
   function handleDialogueClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (!pagingActive || isLastBeat) return;
@@ -116,15 +134,26 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   }
 
   return <section className="vn-workspace" aria-label="视觉小说剧场">
-    <div className="vn-scene">
+    <div className={'vn-scene' + (gallery ? ' vn-gallery' : '')} style={{
+      '--chat-blur': chat.visual_config.background_blur + 'px', '--chat-dim': chat.visual_config.background_dim * 100 + '%',
+    } as CSSProperties}>
       {background && <img className="vn-backdrop" key={background} src={background} alt="" />}
-      <div className="vn-shade" />
-      <div className="vn-corner"><AmbienceControls chat={chat} /></div>
+      {!gallery && <div className="vn-shade" />}
+      <div className="vn-header" hidden={gallery}>
+        {showHud && !gallery && <div className="vn-hud-dock">
+          <Suspense fallback={null}><StateHudPanel chat={chat} defaultOpen={false} /></Suspense>
+        </div>}
+        <div className="vn-corner"><AmbienceControls chat={chat} /></div>
+      </div>
       <div className="vn-portrait-slot">
-        {portrait ? <img className="vn-portrait" key={portrait} src={portrait} alt={speaker.name} />
+        {portrait && portraitItem ? <img className={'vn-portrait' + portraitFrameClass(chat.visual_config.portrait_frame, portraitItem)}
+          key={portrait} src={portrait} alt={speaker.name} />
           : <Avatar name={speaker.name} path={speaker.avatar_path} className="vn-avatar" />}
       </div>
-      <div className="vn-dialogue">
+      {gallery && <button type="button" className="vn-gallery-restore" ref={restoreInterface} onClick={() => setGallery(false)}>
+        <span>点击任意处或按 H 恢复对话</span>
+      </button>}
+      <div className="vn-dialogue" hidden={gallery}>
         <div className="vn-dialogue-head">
           <strong className="vn-speaker">{current ? speakerName(chat, current) : chat.title}</strong>
           <div className="vn-dialogue-meta">
@@ -134,7 +163,7 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
         </div>
         <div className={'vn-words' + (pagingActive && !isLastBeat ? ' is-advancing' : '')} ref={dialogue} onClick={handleDialogueClick}>
           {current && visibleText ? <Dialogue text={visibleText} />
-            : <p className="muted">{streaming ? '正在生成台词…' : '输入一句话开启剧情。'}</p>}
+            : streaming && generation ? <GenerationStatus generation={generation} /> : <p className="muted">输入一句话开启剧情。</p>}
         </div>
         {canPage && (
           <div className="vn-beat-bar" aria-label="分拍阅读控制">
@@ -143,10 +172,11 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
               <div className="vn-beat-controls">
                 <Button size="sm" variant="ghost" disabled={safeBeat <= 0}
                   onClick={() => setBeatIndex((value) => Math.max(0, value - 1))}>上一拍</Button>
-                <Button size="sm" variant="secondary"
-                  onClick={() => setBeatIndex((value) => (value >= beats.length - 1 ? 0 : value + 1))}>
-                  {isLastBeat ? '重看第 1 拍' : '下一拍'}
-                </Button>
+                {isLastBeat ? <>
+                  <Button size="sm" variant="secondary" onClick={() => composer.current?.querySelector<HTMLTextAreaElement>('.composer-input')?.focus()}>去回复</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setBeatIndex(0)}>重看第 1 拍</Button>
+                </> : <Button size="sm" variant="secondary"
+                  onClick={() => setBeatIndex((value) => Math.min(beats.length - 1, value + 1))}>下一拍</Button>}
                 <Button size="sm" variant="ghost" onClick={() => setShowFullBeat(true)}>显示全文</Button>
               </div>
             </> : <>
@@ -178,12 +208,14 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
           {current?.role === 'assistant' && <><SpeechButton chat={chat} message={current} />
             <IllustrationControls key={current.id + ':' + current.active_swipe_index} chat={chat} message={current} /></>}
           <Tooltip label="查看对话记录"><Button variant="ghost" size="icon" aria-label="查看对话记录" onClick={() => setRecords(true)}><FileText /></Button></Tooltip>
+          <Tooltip label="隐藏界面（H）"><Button variant="ghost" size="icon" aria-label="隐藏界面" aria-keyshortcuts="H"
+            ref={hideInterface} onClick={() => setGallery(true)}><EyeOff /></Button></Tooltip>
           <Tooltip label="退出剧场"><Button variant="ghost" size="icon" aria-label="退出剧场" disabled={acting || busy}
             onClick={() => void run(() => patch(chat.id, { visual_config: { vn_mode: false } }))}><Theater /></Button></Tooltip>
         </div>
       </div>
     </div>
-    <Composer chat={chat} />
+    <div ref={composer} hidden={gallery}><Composer chat={chat} /></div>
     <Dialog open={records} title="对话记录" onOpenChange={setRecords}>
       <div className="stack">{messages.map((message, i) => <article className="panel stack" key={message.id}>
         <Button className="vn-record" onClick={() => { select(i); setRecords(false); }}>
