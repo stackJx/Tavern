@@ -3,8 +3,8 @@ import { basename, dirname, extname, join } from 'node:path';
 import { nanoid } from 'nanoid';
 import type { MessageIllustration } from '@tavern/shared';
 
-export const illustrationFilename = (name: string) => /^[A-Za-z0-9_-]+\.(?:png|jpg|webp)$/.test(name);
-const validPath = (relative: string) => /^illustrations\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.(?:png|jpg|webp)$/.test(relative);
+export const illustrationFilename = (name: string) => /^[A-Za-z0-9_-]+\.(?:png|jpg|webp|gif)$/.test(name);
+const validPath = (relative: string) => /^illustrations\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.(?:png|jpg|webp|gif)$/.test(relative);
 
 function checkedPath(root: string, relative: string, create = false) {
   if (!validPath(relative)) throw new Error('Invalid illustration path');

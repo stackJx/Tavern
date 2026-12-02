@@ -1,6 +1,7 @@
+import { GifFormatControls } from './GifFormatControls';
 import { PromptPolishBar, usePromptVersions } from './PromptPolishBar';
 import { ART_STYLE_OPTIONS } from '@tavern/shared';
-import type { ChatDetail, GenerateIllustrationRequest, ImageJob, ImagePromptDialect, Message, MessageIllustration } from '@tavern/shared';
+import type { ArtOutputFormat, ChatDetail, GenerateIllustrationRequest, ImageJob, ImagePromptDialect, Message, MessageIllustration } from '@tavern/shared';
 import { Copy, Download, Image, ImagePlus, LoaderCircle, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { assetUrl } from '../../api/client';
@@ -29,17 +30,22 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
   const autoSeeded = useRef(false);
   const [dialect, setDialect] = useState<ImagePromptDialect>();
   const [manual, setManual] = useState(Boolean(regenerate) || !canDescribe);
+  const [outputFormat, setOutputFormat] = useState<ArtOutputFormat>('static');
+  const [frameCount, setFrameCount] = useState(9);
+  const [frameDurationMs, setFrameDurationMs] = useState(200);
   const promptAction = useAction();
   const abort = useRef<AbortController>(undefined);
   useEffect(() => () => abort.current?.abort(), []);
 
   const selectedProvider = list.find(({ id }) => id === providerId);
+  const effectiveFormat: ArtOutputFormat = selectedProvider?.type === 'openai_compatible' ? outputFormat : 'static';
   const base: GenerateIllustrationRequest & { swipeIndex: number } = {
     swipeIndex: message.active_swipe_index,
     style,
     aspectRatio,
     providerId: providerId || undefined,
     userNotes: userNotes.trim() || undefined,
+    ...(effectiveFormat === 'gif' && { outputFormat: 'gif' as const, frameCount, frameDurationMs }),
   };
   const busy = promptAction.busy;
   const autoPrompt = canDescribe && !manual;
@@ -85,12 +91,20 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
     }}>
       <div className="field-grid single-phone">
         <Field label="生图服务">{(id) => <Select id={id} label="生图服务" value={providerId} options={list.map(({ id, name }) => ({ value: id, label: name }))}
-          onChange={(value) => { setProvider(value); setDialect(undefined); setStyle(list.find(({ id }) => id === value)?.default_style ?? 'anime'); }} disabled={busy} />}</Field>
+          onChange={(value) => {
+            setProvider(value);
+            setDialect(undefined);
+            const chosen = list.find(({ id }) => id === value);
+            if (chosen?.type !== 'openai_compatible') setOutputFormat('static');
+            setStyle(chosen?.default_style ?? 'anime');
+          }} disabled={busy} />}</Field>
         <Field label="画风">{(id) => <Select id={id} label="画风" value={style} disabled={busy}
           options={styles.some(({ value }) => value === style) ? styles : [...styles, { value: style, label: style }]} onChange={setStyle} />}</Field>
         <Field label="画面比例">{(id) => <Select id={id} label="画面比例" value={aspectRatio} disabled={busy}
           options={ratios} onChange={setRatio} />}</Field>
       </div>
+      <GifFormatControls provider={selectedProvider} outputFormat={effectiveFormat} frameCount={frameCount} frameDurationMs={frameDurationMs}
+        disabled={busy} onOutputFormatChange={setOutputFormat} onFrameCountChange={setFrameCount} onFrameDurationChange={setFrameDurationMs} />
       <div className="toolbar" role="group" aria-label="生成方式">
         {canDescribe && <Button aria-pressed={autoPrompt} variant={autoPrompt ? 'primary' : 'secondary'} disabled={busy}
           onClick={() => setManual(false)}><Sparkles />智能一键生成</Button>}
@@ -196,6 +210,7 @@ export function IllustrationControls({ chat, message, thumbnails = false }: { ch
           <Button type="submit" variant="secondary" disabled={!refineText.trim()}><Sparkles />微调重画</Button>
         </form>}
         <div className="toolbar">
+          {opened.asset_path.endsWith('.gif') && <Badge variant="info">GIF 动图</Badge>}
           <Button disabled={busy || locked} onClick={() => void run(async () => {
             await patch(chat.id, { visual_config: { background_path: opened.asset_path } });
             setOpened(undefined);

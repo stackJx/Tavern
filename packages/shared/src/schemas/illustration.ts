@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { artOutputFormatSchema } from './art.js';
 import { idSchema, nameSchema, timestamps } from './common.js';
 
 export const imageProviderTypeSchema = z.enum(['openai_compatible', 'gemini', 'comfyui']);
@@ -41,6 +42,9 @@ export const generateIllustrationRequestSchema = z.object({
   style: z.string().trim().min(1).max(100).optional(),
   providerId: idSchema.optional(),
   aspectRatio: z.enum(['16:9', '3:4', '1:1']).optional(),
+  outputFormat: artOutputFormatSchema.optional(),
+  frameCount: z.int().min(2).max(16).optional(),
+  frameDurationMs: z.int().min(50).max(2000).optional(),
 });
 export const messageIllustrationSchema = z.object({
   id: idSchema, message_id: idSchema, swipe_index: z.int().nonnegative(), chat_id: idSchema,

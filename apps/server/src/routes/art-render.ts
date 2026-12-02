@@ -1,4 +1,4 @@
-import type { ArtAspectRatio, ImagePromptDialect } from '@tavern/shared';
+import type { ArtAspectRatio, ArtOutputFormat, ImagePromptDialect } from '@tavern/shared';
 import { getRequestId } from '../core/diagnostics/context.js';
 import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { redactArtText } from '../core/image-gen/character-art.js';
@@ -17,12 +17,13 @@ export interface ArtPromptDescription {
 }
 
 export async function renderArt(repos: Repositories, fetcher: Fetch,
-  input: { provider_id?: string; prompt?: string; negative_prompt?: string }, ratio: ArtAspectRatio, request: AbortSignal,
+  input: { provider_id?: string; prompt?: string; negative_prompt?: string; output_format?: ArtOutputFormat; frame_count?: number; frame_duration_ms?: number }, ratio: ArtAspectRatio, request: AbortSignal,
   describe: (signal: AbortSignal) => Promise<ArtPromptDescription>,
   diagnostics?: DiagnosticsService, rendering?: () => void) {
   const provider = input.provider_id ? requireFound(repos.imageProviders.get(input.provider_id), 'Image provider') : repos.imageProviders.getDefault();
   if (!provider) throw new ApiError(409, 'IMAGE_PROVIDER_REQUIRED', 'Configure an image provider first');
-  const signal = AbortSignal.any([request, AbortSignal.timeout(90_000)]);
+  const timeoutMs = input.output_format === 'gif' ? 120_000 : 90_000;
+  const signal = AbortSignal.any([request, AbortSignal.timeout(timeoutMs)]);
   const started = performance.now();
   const requestId = getRequestId() ?? null;
   try {
@@ -39,7 +40,17 @@ export async function renderArt(repos: Repositories, fetcher: Fetch,
     const negative_prompt = description.negative_prompt ? redactArtText(repos, description.negative_prompt) : undefined;
     signal.throwIfAborted();
     rendering?.();
-    const picture = await generateImage(fetcher, provider, prompt, ratio, signal, negative_prompt);
+    const picture = await generateImage(
+      fetcher,
+      provider,
+      prompt,
+      ratio,
+      signal,
+      negative_prompt,
+      input.output_format === 'gif'
+        ? { outputFormat: 'gif', frameCount: input.frame_count, frameDurationMs: input.frame_duration_ms }
+        : undefined,
+    );
     signal.throwIfAborted();
     diagnostics?.recordMetric({
       kind: 'image_gen',

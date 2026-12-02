@@ -72,7 +72,7 @@ export function createCreatorArtService(repos: Repositories, adapters: ReturnTyp
     try {
       const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
       const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, request]),
-        (signal) => describe(session, { style: input.style, extra_notes: input.extra_notes, image_provider_id: input.provider_id }, signal), diagnostics, rendering);
+        (signal) => describe(session, { style: input.style, extra_notes: input.extra_notes, output_format: input.output_format, image_provider_id: input.provider_id }, signal), diagnostics, rendering);
       return saveCreatorDraftArtResult(id, image, request);
     } finally { active.delete(id); }
   }

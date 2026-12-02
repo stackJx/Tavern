@@ -6,7 +6,7 @@ import { ART_STYLE_OPTIONS, characterInputSchema } from '@tavern/shared';
 import { createApp } from '../app.js';
 import { solidPng } from '../core/card-parser/png-chunks.js';
 import {
-  STYLE_PROFILES, defaultNegativePrompt, generateImage, resolvePromptDialect, stylePromptFor,
+  STYLE_PROFILES, defaultNegativePrompt, detectImage, generateImage, resolveGifFrameSize, resolvePromptDialect, stylePromptFor,
 } from '../core/image-gen/index.js';
 import { openDatabase } from '../db/connection.js';
 import { migrate } from '../db/migrations.js';
@@ -33,6 +33,10 @@ const fixture = () => {
       };
       const data = { choices: [{ delta: { content: JSON.stringify(payload) } }] };
       return new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n');
+    }
+    if (String(url).includes('/images/generations') && body.output_format === 'gif') {
+      const gif = Buffer.from('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b', 'hex');
+      return Response.json({ data: [{ b64_json: gif.toString('base64') }] });
     }
     return Response.json({ data: [{ b64_json: solidPng().toString('base64') }] });
   }, undefined, readEnv({ TAVERN_MODE: 'local' }));
@@ -203,4 +207,86 @@ test('passes custom negative prompt into ComfyUI workflow node 3', async () => {
   }, provider, '1girl, anime portrait', '3:4', AbortSignal.timeout(1000), 'extra fingers, cropped head');
 
   expect(capturedWorkflow?.['3']?.inputs?.text).toBe('extra fingers, cropped head');
+});
+
+const minimalGif = Buffer.from('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b', 'hex');
+
+test('detectImage, resolveGifFrameSize, and generateImage support optional native GPT GIFs', async () => {
+  expect(detectImage(minimalGif)).toBe('gif');
+  expect(detectImage(Buffer.from('GIF87a00000000'))).toBe('gif');
+  expect(resolveGifFrameSize('1:1', 9)).toBe('768x768');
+  expect(resolveGifFrameSize('16:9', 9)).toBe('896x512');
+  expect(resolveGifFrameSize('3:4', 9)).toBe('576x768');
+  expect(resolveGifFrameSize('16:9', 16)).toBe('768x432');
+
+  const gptProvider = {
+    id: 'gpt', name: 'GPT', type: 'openai_compatible' as const, base_url: 'https://api.openai.com/v1',
+    api_key: '', default_model: 'gpt-image-2.6-sunburst', default_style: 'anime', extra_headers: {},
+    is_default: true, created_at: '', updated_at: '',
+  };
+  let capturedBody: Record<string, unknown> | undefined;
+  const staticRes = await generateImage(async (_url, init) => {
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return Response.json({ data: [{ b64_json: solidPng().toString('base64') }] });
+  }, gptProvider, 'Quiet cafe window', '16:9', AbortSignal.timeout(1000));
+  expect(staticRes.ext).toBe('png');
+  expect(capturedBody?.output_format).toBeUndefined();
+
+  const gifRes = await generateImage(async (_url, init) => {
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return Response.json({ data: [{ b64_json: minimalGif.toString('base64') }] });
+  }, gptProvider, 'Steaming coffee', '16:9', AbortSignal.timeout(1000), undefined, {
+    outputFormat: 'gif',
+    frameCount: 12,
+    frameDurationMs: 155,
+  });
+  expect(gifRes.ext).toBe('gif');
+  expect(capturedBody).toMatchObject({
+    model: 'gpt-image-2.6-sunburst',
+    output_format: 'gif',
+    frame_count: 12,
+    frame_duration_ms: 160,
+    size: '896x512',
+  });
+
+  const geminiProvider = { ...gptProvider, type: 'gemini' as const, base_url: 'https://generativelanguage.googleapis.com' };
+  await expect(generateImage(async () => new Response(), geminiProvider, 'Steaming coffee', '1:1', AbortSignal.timeout(1000), undefined, {
+    outputFormat: 'gif',
+  })).rejects.toMatchObject({ status: 400, code: 'GIF_UNSUPPORTED_PROVIDER' });
+});
+
+test('persists and serves .gif chat illustrations and injects motion guide only when outputFormat is gif', async () => {
+  await json('/providers', 'POST', {
+    name: 'Text', type: 'openai_compatible', base_url: 'https://llm.test/v1', api_key: 'sk-text', default_model: 'gpt-4o', is_default: true,
+  });
+  await json('/image-providers', 'POST', {
+    name: 'GPT', type: 'openai_compatible', base_url: 'https://api.openai.com/v1', api_key: 'sk-img', default_model: 'gpt-image-2.6-flare', is_default: true,
+  });
+  const repos = createRepositories(db);
+  const card = repos.characters.insert(characterInputSchema.parse({ name: '伊芙', first_mes: '窗外微雨。' }));
+  const chat = await json('/chats', 'POST', { character_id: card.id });
+  const msg = repos.chats.addMessage(chat.id, 'assistant', '烛火微微晃动。');
+
+  await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', { aspectRatio: '16:9', style: 'anime' });
+  const staticSys = (calls.at(-1)!.body.messages as { content: string }[])[0].content;
+  expect(staticSys).not.toContain('seamless looping animated GIF');
+
+  await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', { aspectRatio: '16:9', style: 'anime', outputFormat: 'gif' });
+  const gifSys = (calls.at(-1)!.body.messages as { content: string }[])[0].content;
+  expect(gifSys).toContain('seamless looping animated GIF');
+
+  const created = await json(`/chats/${chat.id}/messages/${msg.id}/illustrate`, 'POST', {
+    prompt: 'Candlelight flickering gently in rain',
+    aspectRatio: '16:9',
+    outputFormat: 'gif',
+    frameCount: 9,
+    frameDurationMs: 200,
+  });
+  expect(created.asset_path).toMatch(/\.gif$/);
+  const imgCall = calls.findLast((c) => c.url.includes('/images/generations'))!;
+  expect(imgCall.body).toMatchObject({ output_format: 'gif', frame_count: 9, frame_duration_ms: 200, size: '896x512' });
+
+  const assetRes = await app.request('/api/assets/' + created.asset_path);
+  expect(assetRes.status).toBe(200);
+  expect(assetRes.headers.get('content-type')).toBe('image/gif');
 });

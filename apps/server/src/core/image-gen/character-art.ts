@@ -1,9 +1,9 @@
-import { rewriteImagePrompt, redactArtText, modificationGuide } from './prompt-refine.js';
+import { rewriteImagePrompt, redactArtText, modificationGuide, gifMotionGuide } from './prompt-refine.js';
 export { redactArtText } from './prompt-refine.js';
 import { ApiError } from '../../routes/http.js';
 import { z } from 'zod';
 import { visualAnchorMaxLength } from '@tavern/shared';
-import type { ArtAspectRatio, ArtStyle, Character, CharacterArtTarget, ImagePromptDialect } from '@tavern/shared';
+import type { ArtAspectRatio, ArtOutputFormat, ArtStyle, Character, CharacterArtTarget, ImagePromptDialect } from '@tavern/shared';
 import type { Repositories } from '../../db/repositories/index.js';
 import { generateDraft } from '../ai-assist/index.js';
 import type { createAdapters } from '../providers/index.js';
@@ -19,6 +19,7 @@ export type ArtPromptOptions = {
   current_negative_prompt?: string;
   refine_instruction?: string;
   aspect_ratio?: ArtAspectRatio;
+  output_format?: ArtOutputFormat;
   extract_anchor?: boolean;
 };
 export type ArtPromptContext = { repos: Repositories; adapters: ReturnType<typeof createAdapters>; signal: AbortSignal };
@@ -93,12 +94,13 @@ export async function refineArtPrompt(
   const extractAnchor = Boolean(options.extract_anchor && !source.visual_anchor);
   if (options.current_prompt?.trim()) {
     if (!provider || !model) throw new ApiError(409, 'PROVIDER_REQUIRED', 'Configure a chat model to refine image prompts');
-    const result = await rewriteImagePrompt({ ...context, provider, model, dialect, scope, styleText,
+    const result = await rewriteImagePrompt({ ...context, provider, model, dialect, scope, styleText, outputFormat: options.output_format,
       basePrompt: options.current_prompt, baseNegativePrompt: options.current_negative_prompt, refineInstruction: options.refine_instruction,
       aspectRatio: options.aspect_ratio, visual_anchor: source.visual_anchor, referenceContext: { source, brief, notes: options.extra_notes }, extractAnchor });
     return { prompt: result.prompt, negative_prompt: result.negativePrompt, extracted_anchor: result.extractedAnchor,
       change_note: result.changeNote, fallback: false, dialect };
   }
+  const gifGuide = options.output_format === 'gif' ? ' ' + gifMotionGuide : '';
   if (provider && model) {
     try {
       const result = await generateDraft({
@@ -107,7 +109,7 @@ export async function refineArtPrompt(
         adapter: adapters[provider.type],
         schema,
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-        instructions: buildDialectInstructions(dialect, guide, Boolean(source.visual_anchor), extractAnchor) + (options.refine_instruction ? modificationGuide : ''),
+        instructions: buildDialectInstructions(dialect, guide, Boolean(source.visual_anchor), extractAnchor) + gifGuide + (options.refine_instruction ? modificationGuide : ''),
         input,
       });
       const negative = result.negative_prompt?.trim()

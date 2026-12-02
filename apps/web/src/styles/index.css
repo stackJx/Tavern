@@ -1023,3 +1023,5 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
 .prompt-polish-row, .prompt-polish-chips, .prompt-polish-status { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
 .prompt-polish-row input { flex: 1 1 12rem; min-width: 0; }
 .prompt-polish-status { font-size: .8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.art-format-bar { display: grid; gap: .45rem; }
+.art-gif-options { gap: .5rem .75rem; }

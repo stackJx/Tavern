@@ -57,6 +57,7 @@ export function createCharacterArtService(db: Database, repos: Repositories, roo
         style,
         expression_name: input.expression_name,
         extra_notes: input.extra_notes,
+        output_format: input.output_format,
         image_provider_id: input.provider_id,
       }),
       diagnostics, rendering);

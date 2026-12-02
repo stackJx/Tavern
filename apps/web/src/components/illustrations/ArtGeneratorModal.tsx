@@ -1,7 +1,8 @@
+import { GifFormatControls } from './GifFormatControls';
 import { PromptPolishBar, usePromptVersions } from './PromptPolishBar';
 import { activeImageJob, latestJob, useImageJobs } from '../../stores/image-jobs.store';
 import type {
-  AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, ImagePromptDialect, LorebookWithEntries, WorldArtTarget,
+  AiCreatorSession, ArtAspectRatio, ArtOutputFormat, ArtStyle, CharacterArtTarget, ImagePromptDialect, LorebookWithEntries, WorldArtTarget,
 } from '@tavern/shared';
 import { ART_STYLE_OPTIONS, characterExpressionPresets, visualAnchorMaxLength } from '@tavern/shared';
 import { ImagePlus, Sparkles, Square } from 'lucide-react';
@@ -116,7 +117,11 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
     setGeneratedAnchor(''); setAnchorSaved(false);
   };
   const [asAvatar, setAsAvatar] = useState(false);
+  const [outputFormat, setOutputFormat] = useState<ArtOutputFormat>('static');
+  const [frameCount, setFrameCount] = useState(9);
+  const [frameDurationMs, setFrameDurationMs] = useState(200);
   const selectedProvider = provider ? providers?.find(({ id }) => id === provider) : providers?.find(({ is_default }) => is_default) ?? providers?.[0];
+  const effectiveFormat: ArtOutputFormat = selectedProvider?.type === 'openai_compatible' ? outputFormat : 'static';
   const showNegative = Boolean(dialect === 'booru_tags' || selectedProvider?.type === 'comfyui' || negativePrompt.trim());
 
   async function request(kind: 'prompt' | 'image', fromScratch = false) {
@@ -129,6 +134,7 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
     const character = { target: target as CharacterArtTarget, expression_name: target === 'expression' ? expression.trim() : undefined };
     try {
       const brief = { style, extra_notes: notes, image_provider_id: provider || undefined, aspect_ratio: ratio,
+        ...(effectiveFormat === 'gif' && { output_format: 'gif' as const }),
         current_prompt: fromScratch ? undefined : prompt.trim() || undefined,
         current_negative_prompt: fromScratch ? undefined : negativePrompt.trim() || undefined,
         refine_instruction: fromScratch ? undefined : versions.instruction.trim() || undefined };
@@ -154,6 +160,7 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
         extra_notes: notes.trim() || undefined,
         prompt: prepared?.prompt || prompt.trim() || undefined,
         negative_prompt: (prepared?.negative_prompt ?? negativePrompt.trim()) || undefined,
+        ...(effectiveFormat === 'gif' && { output_format: 'gif' as const, frame_count: frameCount, frame_duration_ms: frameDurationMs }),
       };
       await useImageJobs.getState().enqueue(context.mode === 'character'
         ? {kind:'character_art', character_id:context.id, args:{...generate,...character,set_as_avatar:asAvatar}}
@@ -201,7 +208,14 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
             </div>
             <Field label="生图服务商">{(id) => <Select id={id} label="生图服务商" value={provider}
               options={[{ value: '', label: '使用默认生图服务' }, ...providers.map(({ id, name }) => ({ value: id, label: name }))]}
-              onChange={(value) => { setProvider(value); setDialect(undefined); }} disabled={Boolean(status)} />}</Field>
+              onChange={(value) => {
+                setProvider(value);
+                setDialect(undefined);
+                const chosen = value ? providers.find(({ id }) => id === value) : providers.find(({ is_default }) => is_default) ?? providers[0];
+                if (chosen?.type !== 'openai_compatible') setOutputFormat('static');
+              }} disabled={Boolean(status)} />}</Field>
+            <GifFormatControls provider={selectedProvider} outputFormat={effectiveFormat} frameCount={frameCount} frameDurationMs={frameDurationMs}
+              disabled={Boolean(status)} onOutputFormatChange={setOutputFormat} onFrameCountChange={setFrameCount} onFrameDurationChange={setFrameDurationMs} />
             {context.mode === 'character' && target !== 'avatar' && <Switch label="同时设为头像" checked={asAvatar} onChange={setAsAvatar} disabled={Boolean(status)} />}
             <Field label="补充描写">{(id) => <Textarea id={id} rows={2} value={notes} maxLength={1000} disabled={Boolean(status)}
               onChange={(event) => setNotes(event.target.value)} />}</Field>

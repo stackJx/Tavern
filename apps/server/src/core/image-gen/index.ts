@@ -1,7 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { imageModelOptionSchema } from '@tavern/shared';
-import type { GenerateIllustrationRequest, ImageModelOption, ImageProvider, PublicImageProvider } from '@tavern/shared';
+import type { ArtOutputFormat, GenerateIllustrationRequest, ImageModelOption, ImageProvider, PublicImageProvider } from '@tavern/shared';
+import { ApiError } from '../../routes/http.js';
 import { validatePng } from '../card-parser/png-chunks.js';
 import { asList, asRecord, endpoint, fetchUpstream, providerHeaders, redactUpstreamText } from '../providers/adapter.js';
 import type { Fetch } from '../providers/adapter.js';
@@ -18,7 +19,7 @@ export function publicImageProvider(provider: ImageProvider): PublicImageProvide
     default_style: safe(rest.default_style), has_api_key: Boolean(api_key), api_key_masked: api_key ? '••••••••' : null };
 }
 
-export function detectImage(bytes: Buffer): 'png' | 'jpg' | 'webp' {
+export function detectImage(bytes: Buffer): 'png' | 'jpg' | 'webp' | 'gif' {
   if (bytes.length > maxImageBytes || bytes.length < 12) throw new Error('Image response exceeds limits');
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
     validatePng(bytes);
@@ -26,6 +27,8 @@ export function detectImage(bytes: Buffer): 'png' | 'jpg' | 'webp' {
   }
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'jpg';
   if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  const gifHead = bytes.toString('ascii', 0, 6);
+  if (gifHead === 'GIF87a' || gifHead === 'GIF89a') return 'gif';
   throw new Error('Provider did not return a supported image');
 }
 
@@ -124,8 +127,25 @@ async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string,
   throw new Error('ComfyUI did not return an image');
 }
 
+export interface ImageAnimationOptions {
+  outputFormat?: ArtOutputFormat;
+  frameCount?: number;
+  frameDurationMs?: number;
+}
+
+export function resolveGifFrameSize(aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, frameCount: number): string {
+  if (frameCount > 12) {
+    return aspectRatio === '1:1' ? '640x640' : aspectRatio === '16:9' ? '768x432' : '512x688';
+  }
+  return aspectRatio === '1:1' ? '768x768' : aspectRatio === '16:9' ? '896x512' : '576x768';
+}
+
 export async function generateImage(fetcher: Fetch, provider: ImageProvider, text: string,
-  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal, negativePrompt?: string) {
+  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal, negativePrompt?: string, animation?: ImageAnimationOptions) {
+  const isGif = animation?.outputFormat === 'gif';
+  if (isGif && provider.type !== 'openai_compatible') {
+    throw new ApiError(400, 'GIF_UNSUPPORTED_PROVIDER', 'Animated GIF generation requires an OpenAI-compatible GPT image provider');
+  }
   const gemini = provider.type === 'gemini';
   const model = provider.default_model.replace(/^models\//, '');
   const headers = imageHeaders(provider);
@@ -150,8 +170,22 @@ export async function generateImage(fetcher: Fetch, provider: ImageProvider, tex
     const hosted = new URL(provider.base_url).hostname === 'api.openai.com' || /^(gpt-image|dall-e)/i.test(model);
     const size = hosted ? aspectRatio === '1:1' ? '1024x1024'
       : aspectRatio === '16:9' ? '1536x1024' : '1024x1536' : width + 'x' + height;
-    const result = await jsonUpstream(fetcher, endpoint(provider.base_url, 'v1', 'images/generations', ['images/generations']), headers, signal,
-      { model, prompt: text, size, n: 1 });
+    const payload = isGif
+      ? (() => {
+          const frame_count = Math.min(16, Math.max(2, Math.round(animation?.frameCount ?? 9)));
+          const frame_duration_ms = Math.min(2000, Math.max(50, Math.round((animation?.frameDurationMs ?? 200) / 10) * 10));
+          return {
+            model,
+            prompt: text,
+            size: resolveGifFrameSize(aspectRatio, frame_count),
+            n: 1,
+            output_format: 'gif',
+            frame_count,
+            frame_duration_ms,
+          };
+        })()
+      : { model, prompt: text, size, n: 1 };
+    const result = await jsonUpstream(fetcher, endpoint(provider.base_url, 'v1', 'images/generations', ['images/generations']), headers, signal, payload);
     const image = asRecord(asList(result.data)[0]);
     if (typeof image.b64_json === 'string') bytes = decodeImage(image.b64_json);
     else if (typeof image.url === 'string') bytes = await downloadImage(fetcher, image.url, provider.base_url, signal);

@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { idSchema } from './common.js';
 
 export const artAspectRatioSchema = z.enum(['1:1', '3:4', '16:9']);
+export const artOutputFormatSchema = z.enum(['static', 'gif']);
+export const GIF_FRAME_COUNT_OPTIONS = [6, 9, 12, 16] as const;
+export const GIF_FRAME_DURATION_OPTIONS = [120, 200, 300] as const;
+export function supportsNativeGifModel(model?: string | null) {
+  return /\bgpt-image-2\.6(?:[-_.]|$)/i.test((model ?? '').trim());
+}
 export const artStyleSchema = z.enum([
   'anime',
   'painterly',
@@ -37,6 +43,7 @@ const promptOptions = {
   current_negative_prompt: z.string().trim().max(2000).optional(),
   refine_instruction: z.string().trim().max(500).optional(),
   aspect_ratio: artAspectRatioSchema.optional(),
+  output_format: artOutputFormatSchema.optional(),
   ...artOptions,
   extra_notes: z.string().max(1000).default(''),
   model_override: z.string().max(200).optional(),
@@ -47,6 +54,9 @@ const generateOptions = {
   prompt: z.string().trim().max(4000).optional(),
   extra_notes: z.string().max(1000).optional(),
   negative_prompt: z.string().trim().max(2000).optional(),
+  output_format: artOutputFormatSchema.optional(),
+  frame_count: z.int().min(2).max(16).optional(),
+  frame_duration_ms: z.int().min(50).max(2000).optional(),
 };
 const characterTarget = {
   target: characterArtTargetSchema, expression_name: z.string().trim().min(1).max(40).optional(),
@@ -89,6 +99,7 @@ export const batchDeleteResultSchema = z.object({
 });
 
 export type ArtAspectRatio = z.infer<typeof artAspectRatioSchema>;
+export type ArtOutputFormat = z.infer<typeof artOutputFormatSchema>;
 export type ArtStyle = z.infer<typeof artStyleSchema>;
 export type ImagePromptDialect = z.infer<typeof imagePromptDialectSchema>;
 export type CharacterArtTarget = z.infer<typeof characterArtTargetSchema>;

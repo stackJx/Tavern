@@ -166,6 +166,7 @@ export function createChatIllustrationService(
         sceneContent: content,
         style,
         aspectRatio: args.aspectRatio ?? '16:9',
+        outputFormat: args.outputFormat,
         userNotes: args.userNotes,
         basePrompt: args.basePrompt,
         baseNegativePrompt: args.baseNegativePrompt,
@@ -239,7 +240,17 @@ export function createChatIllustrationService(
       const requestId = getRequestId() ?? null;
       let rendered: Awaited<ReturnType<typeof generateImage>>;
       try {
-        rendered = await generateImage(fetcher, provider, prompt, aspectRatio, signal, negativePrompt);
+        rendered = await generateImage(
+          fetcher,
+          provider,
+          prompt,
+          aspectRatio,
+          signal,
+          negativePrompt,
+          args.outputFormat === 'gif'
+            ? { outputFormat: 'gif', frameCount: args.frameCount, frameDurationMs: args.frameDurationMs }
+            : undefined,
+        );
         signal.throwIfAborted();
         diagnostics?.recordMetric({
           kind: 'image_gen',
