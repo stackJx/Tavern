@@ -3,8 +3,11 @@ import { idSchema, nameSchema, timestamps } from './common.js';
 
 export const providerTypeSchema = z.enum(['openai_compatible', 'anthropic', 'gemini']);
 const baseUrlSchema = z.url({ protocol: /^https?$/ }).refine((value) => {
-  const url = new URL(value);
-  return !url.username && !url.password && !url.search && !url.hash;
+  // Refinements may run even after URL format validation failed; never turn bad input into a 500.
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
 }, 'Base URL must not contain credentials, query parameters, or a fragment');
 const headerName = z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/);
 const headerValue = z.string().refine((value) => /^[\x20-\x7e]*$/.test(value), 'Invalid header value');

@@ -45,6 +45,7 @@ describe('frontend diagnostics SDK & client integration', () => {
   test('normalizes client and API routes safely', () => {
     expect(normalizeClientRoute('/chats/chat_abc123?token=xyz')).toBe('/chats/:id');
     expect(normalizeClientRoute('/api/chats/abc/messages/def/swipe')).toBe('/api/chats/:id/messages/:id/swipe');
+    expect(normalizeClientRoute('/api/providers/discover')).toBe('/api/providers/discover');
     expect(normalizeClientRoute('/diagnostics')).toBe('/diagnostics');
     expect(normalizeClientRoute('/')).toBe('/');
   });
@@ -84,6 +85,21 @@ describe('frontend diagnostics SDK & client integration', () => {
     const parsed = JSON.parse(String(init.body)) as { events: Array<{ code: string }> };
     expect(parsed.events).toHaveLength(3);
     expect(parsed.events.every((e) => e.code === 'SAME_ERR')).toBe(true);
+  });
+
+  test('keeps exact browser ResizeObserver notices as warnings without hiding genuine errors', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    for (const message of ['ResizeObserver loop completed with undelivered notifications.', 'ResizeObserver loop limit exceeded', 'ResizeObserver callback threw TypeError']) {
+      captureClientError({ source: 'client_runtime', level: 'error', code: 'UNCAUGHT_ERROR', message });
+    }
+    captureClientError({ source: 'client_render', level: 'fatal', code: 'REACT_RENDER_ERROR', message: 'ResizeObserver loop limit exceeded' });
+    await flushDiagnostics(true);
+    const payload = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(payload.events.map(({ level, code }: { level: string; code: string }) => ({ level, code }))).toEqual([
+      { level: 'warn', code: 'RESIZE_OBSERVER_LOOP' }, { level: 'warn', code: 'RESIZE_OBSERVER_LOOP' },
+      { level: 'error', code: 'UNCAUGHT_ERROR' }, { level: 'fatal', code: 'REACT_RENDER_ERROR' },
+    ]);
   });
 
   test('ingestDiagnostics swallows network/HTTP errors without throwing or recursing', async () => {

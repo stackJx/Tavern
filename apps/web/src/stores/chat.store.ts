@@ -42,10 +42,10 @@ function runningMessage(id: string, role: Message['role'], detail: ChatDetail, c
 }
 
 let loadSequence = 0;
-function forgetChats(ids: string[]) {
+function forgetChats(ids: string[], clearDrafts = true) {
   if (!ids.length) return;
   const removed = new Set(ids);
-  useChat.setState(({ drafts }) => ({ drafts: Object.fromEntries(Object.entries(drafts).filter(([id]) => !removed.has(id))) }));
+  if (clearDrafts) useChat.setState(({ drafts }) => ({ drafts: Object.fromEntries(Object.entries(drafts).filter(([id]) => !removed.has(id))) }));
   const catalog = useCatalog.getState();
   const chats = catalog.chats?.filter(({ id }) => !removed.has(id));
   useCatalog.setState({ chats });
@@ -67,8 +67,17 @@ export const useChat = create<ChatState>((set, get) => ({
       if (count === loadSequence) set({ detail, loading: false });
     } catch (error) {
       if (count === loadSequence) {
-        set({ detail: undefined, loading: false });
-        reportError(error);
+        if (error instanceof ApiError && error.code === 'NOT_FOUND' && error.status === 404 && error.message === 'Chat not found') {
+          set({ id: '', detail: undefined, loading: false });
+          // Only recover a missing Chat, not e.g. its missing Character dependency.
+          // A stale bookmark, another tab's deletion, or a changed account scope.
+          // Preserve unsent text: a 404 does not prove the data was deleted.
+          forgetChats([id], false);
+          toast.info('会话不存在或当前不可访问，已刷新会话列表');
+        } else {
+          set({ detail: undefined, loading: false });
+          reportError(error);
+        }
       }
     }
   },

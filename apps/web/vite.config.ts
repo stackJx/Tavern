@@ -5,6 +5,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // Keep content-hashed chunks for tabs opened before an in-place deployment.
+  // Clearing dist here breaks their later lazy imports, even when index.html is fresh.
+  build: { emptyOutDir: false },
   resolve: {
     alias: [
       { find: /^@tavern\/shared$/, replacement: fileURLToPath(new URL('../../packages/shared/src/index.ts', import.meta.url)) },

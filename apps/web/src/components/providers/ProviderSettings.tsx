@@ -3,7 +3,8 @@ import type { ProviderType, PublicProvider } from '@tavern/shared';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { providersApi } from '../../api/providers';
-import type { DiscoveryFields, ProviderFields } from '../../api/providers';
+import type { ProviderFields } from '../../api/providers';
+import { parseProviderHeaders, providerDiscoveryFields, providerSaveFields } from './provider-settings-fields';
 import { useAction } from '../../lib/actions';
 import { modelOptions } from '../../lib/model-display';
 import { optionsFrom } from '../../lib/options';
@@ -42,18 +43,11 @@ function ProviderForm({ current, template, finish }: { current?: PublicProvider;
   const models = found ?? (scope ? modelOptions(current) : []);
 
   function parsedHeaders() {
-    if (headers.trim()) {
-      try { return JSON.parse(headers) as ProviderFields['extra_headers']; }
-      catch { throw new Error('额外请求头必须是有效的 JSON 字典'); }
-    }
-    return resetHeaders ? {} : undefined;
+    return parseProviderHeaders(headers, resetHeaders);
   }
 
   function discover() {
-    const fields: DiscoveryFields = {
-      provider_id: id, type: draft.type, base_url: draft.base_url.trim(),
-      api_key: draft.api_key.trim(), extra_headers: parsedHeaders(),
-    };
+    const fields = providerDiscoveryFields(draft, id, parsedHeaders());
     return discovery.run(fields).then((result) => {
       if (result?.ok && result.models.length) {
         setDraft((state) => state.default_model && result.models.some((model) => model.id === state.default_model) ? state
@@ -75,7 +69,7 @@ function ProviderForm({ current, template, finish }: { current?: PublicProvider;
     <form className="panel stack" onSubmit={(event) => {
       event.preventDefault();
       void action.run(async () => {
-        const fields = { ...draft, extra_headers: parsedHeaders(), ...(found ? { models_meta: found } : {}) };
+        const fields = providerSaveFields(draft, parsedHeaders(), found);
         const saved = id ? await providersApi.update(id, fields) : await providersApi.create(fields);
         update({ api_key: '', default_model: saved.default_model });
         setHeaders('');

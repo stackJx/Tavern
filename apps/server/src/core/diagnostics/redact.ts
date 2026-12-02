@@ -62,6 +62,7 @@ const STATIC_ROUTE_SEGMENTS = new Set([
   'characters',
   'presets',
   'providers',
+  'discover',
   'tts',
   'image-providers',
   'regex',

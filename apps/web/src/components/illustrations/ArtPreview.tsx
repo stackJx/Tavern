@@ -13,5 +13,6 @@ export function ArtLightbox({ image, close }: { image?: { path: string; title: s
   if (!image) return null;
   return <Dialog open title={image.title} onOpenChange={(open) => { if (!open) close(); }} className="art-lightbox">
     <img src={assetUrl(image.path)} alt={image.title} />
+    <a href={assetUrl(image.path) + '?original=1'} download>下载原图</a>
   </Dialog>;
 }

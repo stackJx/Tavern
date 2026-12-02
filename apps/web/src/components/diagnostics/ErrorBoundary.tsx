@@ -4,6 +4,7 @@ import type { ErrorInfo, ReactNode } from 'react';
 import { copyText } from '../../lib/actions';
 import { captureClientError, formatLocalAiReport } from '../../lib/diagnostics';
 import { useUI } from '../../stores/ui.store';
+import { isModuleLoadError } from '../../lib/module-load';
 import { Button } from '../ui';
 
 interface Props {
@@ -81,9 +82,11 @@ export class ErrorBoundary extends Component<Props, State> {
               <AlertTriangle size={24} />
             </span>
             <div>
-              <h1>界面遇到未预期错误</h1>
+              <h1>{isModuleLoadError(error.message) ? '页面资源加载失败' : '界面遇到未预期错误'}</h1>
               <p className="muted">
-                已自动收集故障快照与操作面包屑。你可以立即复制 AI 调试报告用于排查，或尝试返回首页。
+                {isModuleLoadError(error.message)
+                  ? '应用更新或网络中断可能导致旧页面分包无法加载。请复制调试报告后重新加载页面；已保存的草稿不会丢失，尚未同步的编辑请先保留。不会自动刷新或重试生成。'
+                  : '已自动收集故障快照与操作面包屑。你可以立即复制 AI 调试报告用于排查，或尝试返回首页。'}
               </p>
             </div>
           </div>

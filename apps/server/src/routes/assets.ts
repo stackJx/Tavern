@@ -9,6 +9,7 @@ import { nanoid } from 'nanoid';
 import { artFilename, validArtId } from '../core/image-gen/art-files.js';
 import { hasLorebookArt } from '../core/image-gen/world-art.js';
 import { illustrationFilename } from '../core/image-gen/files.js';
+import { acceptsWebp, cachedLosslessWebp } from '../core/image-gen/compression.js';
 import { mediaType, validateAvatar } from '../core/card-parser/media.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { ApiError, readUpload } from './http.js';
@@ -44,6 +45,24 @@ export function assetRoutes({ characters, personas, chats, lorebooks, aiCreator 
         'Content-Type': mediaType(resource)!, 'Content-Length': String(info.size),
         'Cache-Control': privateArt ? 'private, no-store' : 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff',
       });
+      // Negotiate only a display derivative, after all original asset ownership/path checks.
+      // ?original=1 bypasses the derivative for downloads and metadata-sensitive consumers.
+      if (!ranges && extname(resource).toLowerCase() === '.png') {
+        headers.set('Vary', 'Accept');
+        if (c.req.query('original') !== '1' && !c.req.header('range') && acceptsWebp(c.req.header('accept'))) {
+          const compressed = await cachedLosslessWebp({
+            source: path, size: info.size, mtimeMs: info.mtimeMs,
+            cacheRoot: join(assetRoot, '..', 'cache', 'image-webp'),
+            load: () => file.readFile(), cachedOnly: c.req.method === 'HEAD',
+          });
+          if (compressed) {
+            await file.close();
+            headers.set('Content-Type', 'image/webp');
+            headers.set('Content-Length', String(compressed.length));
+            return new Response(c.req.method === 'HEAD' ? null : new Uint8Array(compressed), { headers });
+          }
+        }
+      }
       const range = ranges && c.req.header('range');
       if (ranges) headers.set('Accept-Ranges', 'bytes');
       const bounds = range ? audioRange(range, info.size) : undefined;
@@ -61,7 +80,7 @@ export function assetRoutes({ characters, personas, chats, lorebooks, aiCreator 
         await file.close();
         return new Response(null, { status: bounds ? 206 : 200, headers });
       }
-      const body = Readable.toWeb(file.createReadStream(bounds)) as ReadableStream<Uint8Array>;
+      const body = Readable.toWeb(file.createReadStream(bounds ?? { start: 0 })) as ReadableStream<Uint8Array>;
       return new Response(body, { status: bounds ? 206 : 200, headers });
     } catch (error) {
       await file.close();

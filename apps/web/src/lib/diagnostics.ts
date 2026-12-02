@@ -28,6 +28,7 @@ const STATIC_ROUTE_SEGMENTS = new Set([
   'presets',
   'personas',
   'providers',
+  'discover',
   'regex',
   'tts',
   'media',
@@ -317,7 +318,12 @@ export function captureClientError(input: ClientEventInput): void {
     const route = input.route !== undefined && input.route !== null
       ? normalizeClientRoute(input.route)
       : (typeof location !== 'undefined' ? normalizeClientRoute(location.pathname) : '/');
-    const code = scrubSensitiveText(input.code ?? '', 80);
+    // Browser layout delivery notifications are not uncaught application exceptions.
+    // Keep them visible as warnings; only these two exact browser messages are reclassified.
+    const layoutNotice = input.source === 'client_runtime' && input.code === 'UNCAUGHT_ERROR'
+      && (message === 'ResizeObserver loop completed with undelivered notifications.'
+        || message === 'ResizeObserver loop limit exceeded');
+    const code = layoutNotice ? 'RESIZE_OBSERVER_LOOP' : scrubSensitiveText(input.code ?? '', 80);
     const stack = input.stack ? scrubSensitiveText(input.stack, 8000) : null;
     const throttleKey = `${input.source}|${code}|${route}|${message.slice(0, 120)}`;
     if (isThrottled(throttleKey)) return;
@@ -333,7 +339,7 @@ export function captureClientError(input: ClientEventInput): void {
     };
 
     const event: ClientEventInput = {
-      level: input.level ?? 'error',
+      level: layoutNotice ? 'warn' : input.level ?? 'error',
       source: input.source,
       request_id: input.request_id ?? null,
       code,

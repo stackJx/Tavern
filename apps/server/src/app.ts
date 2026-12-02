@@ -248,6 +248,13 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
           status_code: error.status,
           user_id: userId,
           user_role: userRole,
+          context: error.code === 'VALIDATION_ERROR' && Array.isArray(error.details) ? {
+            // Only static schema field names; never record request values or arbitrary keys.
+            validation_fields: [...new Set(error.details.map((issue: unknown) => {
+              const field = issue && typeof issue === 'object' ? (issue as { field?: unknown }).field : undefined;
+              return typeof field === 'string' && ['name', 'type', 'base_url', 'api_key', 'extra_headers', 'provider_id', 'default_model', 'model_override'].includes(field) ? field : '[field]';
+            }))].slice(0, 12).join(', '),
+          } : undefined,
         });
       }
       return c.json({ error: { code: error.code, message: error.message, details: error.details, requestId } }, error.status, { 'X-Request-Id': requestId });

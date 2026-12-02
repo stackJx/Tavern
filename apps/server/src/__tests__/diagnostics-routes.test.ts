@@ -38,6 +38,25 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('validation diagnostics retain safe field labels and discovery route but never request values', async () => {
+  const app = createApp(db, dir);
+  try {
+    const response = await app.request('/api/providers/discover', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ extra_headers: ['fixture-private-value'], base_url: 'not-a-url-private-value' }),
+    });
+    expect(response.status).toBe(400);
+    const events = all(db, "SELECT route, context_json FROM diagnostic_events WHERE code = 'VALIDATION_ERROR'");
+    expect(events).toHaveLength(1);
+    expect(events[0].route).toBe('/api/providers/discover');
+    const context = JSON.parse(String(events[0].context_json));
+    expect(context.validation_fields).toContain('extra_headers');
+    expect(context.validation_fields).toContain('base_url');
+    expect(JSON.stringify(events)).not.toContain('fixture-private-value');
+    expect(JSON.stringify(events)).not.toContain('not-a-url-private-value');
+  } finally { app.closeDatabase(); }
+});
+
 const sseChunk = (data: unknown) => 'data: ' + (typeof data === 'string' ? data : JSON.stringify(data)) + '\n\n';
 const cookie = (res: Response) => res.headers.get('Set-Cookie')!.split(';')[0]!;
 
