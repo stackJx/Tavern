@@ -27,7 +27,8 @@ const fixture = (mode: 'local' | 'cloud' = 'local') => {
     const path = String(url);
     calls.push({ url: path, ...JSON.parse(String(init?.body)) });
     if (path.includes('/chat/completions')) {
-      const data = { choices: [{ delta: { content: JSON.stringify({ prompt: refined + ' ' + key }) } }] };
+      if (String(init?.body).includes('unavailable-upstream')) return new Response(null, {status:503});
+      const data = { choices: [{ delta: { content: JSON.stringify({ prompt: refined + ' ' + key, change_note: '已调整 ' + key, negative_prompt: 'text, hat' }) } }] };
       return new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n');
     }
     return Response.json({ data: [{ b64_json: generatedImage.toString('base64') }] });
@@ -241,4 +242,43 @@ test('art rendering propagates structured errors and maps transport failures to 
     async () => ({ prompt: 'unused', fallback: false }))).rejects.toMatchObject({
     status: 502, code: 'IMAGE_UPSTREAM', message: 'The provider did not return a valid image',
   });
+});
+
+test('grounds first versions and rewrites existing prompts across management art routes', async () => {
+  await provider();
+  const card = await json('/characters','POST',{name:'钟表匠',extensions:{tavern_visual_anchor:'brass loupe'}});
+  const book = await json('/lorebooks','POST',{name:'雨巷'});
+  const session = await json('/ai-assist/sessions','POST',{kind:'character',seed_character_id:card.id});
+  const routes = [['/characters/'+card.id+'/art/prompt',{target:'portrait'}],['/lorebooks/'+book.id+'/art/prompt',{target:'scene'}],
+    ['/ai-assist/sessions/'+session.id+'/art/prompt',{}]] as const;
+  for (const [path,args] of routes) {
+    expect(await json(path,'POST',{...args,current_prompt:'existing'},undefined,409)).toMatchObject({error:{code:'PROVIDER_REQUIRED'}});
+    expect(await json(path,'POST',args)).toMatchObject({fallback:true});
+  }
+  await json('/providers','POST',{name:'Text',type:'openai_compatible',base_url:'https://text.test',default_model:'text'});
+  for (const [path,args] of routes) {
+    for (const [base,idea] of [['','雨夜'],['original '+key,'去掉帽子 '+key],['original','']]) {
+      const result=await json(path,'POST',{...args,current_prompt:base,current_negative_prompt:'text',refine_instruction:idea,aspect_ratio:'3:4'});
+      expect(result).toMatchObject({fallback:false,change_note:'已调整 [redacted]',negative_prompt:'text, hat'});
+      const messages=calls.at(-1)!.messages!;
+      expect(JSON.stringify(messages)).not.toContain(key);
+      const input=JSON.parse(messages[1].content);
+      if(base){
+        expect(input).toMatchObject({basePrompt:base.replace(key,'[redacted]'),baseNegativePrompt:'text',aspectRatio:'3:4',dialect:'natural'});
+        expect(messages[0].content).toContain(idea?'minimal targeted edit':'Polish the existing');
+      } else {
+        expect(input.modification_idea).toBe(idea);
+        expect(JSON.stringify(input.source)).toContain(path.startsWith('/lorebooks')?'雨巷':'钟表匠');
+      }
+    }
+  }
+});
+
+test('does not replace an existing base with a template when the text upstream fails', async () => {
+  const card = await json('/characters', 'POST', {name:'Guide'});
+  await json('/providers', 'POST', {name:'Text',type:'openai_compatible',base_url:'https://text.test',default_model:'text'});
+  const result = await json('/characters/'+card.id+'/art/prompt', 'POST',
+    {target:'portrait',current_prompt:'unavailable-upstream',refine_instruction:'清晨光线'}, undefined, 502);
+  expect(result.error.code).toBe('IMAGE_PROMPT_FAILED');
+  expect(result).not.toHaveProperty('prompt');
 });

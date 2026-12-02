@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import { buildPolishDraftInstructions } from '../core/ai-assist/polish-draft.js';
 import { batchDeleteIdsSchema, tokenCounter, catalogModel, cleanForSpeech, enrichModel, idSchema, participantSettingsSchema,
-  polishDraftRequestSchema, polishDraftResponseSchema, type PolishDraftRequest, replySuggestionsResponseSchema, stateEnabled, stripStateBlock } from '@tavern/shared';
+  parseSceneCueMeta, polishDraftRequestSchema, polishDraftResponseSchema, type PolishDraftRequest, replySuggestionsResponseSchema, stateEnabled, stripStateBlock } from '@tavern/shared';
 import {
   branchCloneSchema, branchSwitchSchema, swipeSwitchSchema, chatCreateSchema, chatInputSchema, messageEditSchema, promptPreviewRequestSchema, streamRequestSchema,
 } from '@tavern/shared';
@@ -19,7 +19,7 @@ import { safeAssetPath } from '../core/card-parser/charx.js';
 import { mediaType } from '../core/card-parser/media.js';
 import { exportChat, parseSillyTavernChat } from '../core/chat-transfer/index.js';
 import {
-  assemblePromptWithRegex, buildPacingDirective, buildStopSequences, resolveEffectiveMaxTokens, resolveMacros, trimIncompleteSentence,
+  resolveSceneCue, type ResolvedSceneCue, assemblePromptWithRegex, buildPacingDirective, buildStopSequences, resolveEffectiveMaxTokens, resolveMacros, trimIncompleteSentence,
 } from '../core/prompt/index.js';
 import { runRegex } from '../core/regex/runner.js';
 import type { Accounts } from '../core/cloud/accounts.js';
@@ -193,6 +193,7 @@ export function chatRoutes(
     context = contextForChat(repos, chat, focus(chat, path)),
     regenerateHint?: RegenerateHint,
     directorNote?: string,
+    cue?: ResolvedSceneCue,
   ) {
     if (!context.preset) return;
     const { activeMemory, coveredIndex } = resolveActiveMemory(path, chats.memories.list(chat.id));
@@ -203,8 +204,11 @@ export function chatRoutes(
       ? { ...message, content: stripStateBlock(message.content) } : message) : path;
     const recalled = isPlayer() ? undefined : await vault.recall({ characterId: context.character.id, chatId: chat.id, inherit: chat.vault_config.inherit_character_vault },
       recallQuery(path, draft?.content), chat.vault_config);
+    const timeline: PromptMessage[] = [...history];
+    if (cue?.recordInHistory) timeline.push({ role: 'system', content: cue.dividerContent });
+    if (draft) timeline.push(draft);
     return assemblePromptWithRegex({
-      ...context, preset: context.preset, chat, history: draft ? [...history, draft] : history,
+      ...context, preset: context.preset, chat, history: timeline, extraLoreText: cue?.loreText,
       memory: isPlayer() ? null : activeMemory, coveredIndex, stateContext, vault: recalled,
       secrecy: isPlayer() && hasPrivatePrompt(context) ? secrecyInstruction : undefined,
       directorNote,
@@ -635,7 +639,16 @@ export function chatRoutes(
       requireIdle(active, chatId);
       const chat = get(chatId);
       const message = requireFound(chats.getMessage(chatId, messageId), 'Message');
-      if ('content' in input) return c.json(playerPayload(chat, chats.updateMessage(chatId, messageId, input.content)));
+      if (isPlayer() && message.role === 'system') throw new ApiError(403, 'FORBIDDEN', 'System scene markers cannot be edited by players');
+      if ('content' in input) {
+        const cue = message.role === 'system' && parseSceneCueMeta(message.metadata);
+        if (cue) {
+          const summary = parse(z.string().trim().min(1).max(240), input.content.replace(/^【[^】]*】/, ''));
+          return c.json(playerPayload(chat, chats.updateMessage(chatId, messageId, '【' + cue.label + '】' + summary,
+            { ...message.metadata, sceneCue: { ...cue, summary } })));
+        }
+        return c.json(playerPayload(chat, chats.updateMessage(chatId, messageId, input.content)));
+      }
       if (message.role !== 'assistant' || typeof message.metadata.greetingIndex !== 'number'
         || chats.listActivePath(chatId).length !== 1) {
         throw new ApiError(409, 'GREETING_UNAVAILABLE', 'Opening greeting can only be changed before the conversation begins');
@@ -685,14 +698,17 @@ export function chatRoutes(
     })
     .post('/:chatId/messages/stream', async (c) => {
       const id = c.req.param('chatId');
-      const input = parse(streamRequestSchema, await readJson(c));
-      if (isPlayer() && input.mode === 'send' && input.directorNote !== undefined) {
+      const raw = await readObject(c);
+      const rawCue = raw.sceneCue;
+      const customCue = rawCue && typeof rawCue === 'object' && ['text', 'location', 'atmosphere'].some(key => Object.hasOwn(rawCue, key));
+      if (isPlayer() && (Object.hasOwn(raw, 'directorNote') || customCue)) {
         throw new ApiError(403, 'FORBIDDEN', 'Director notes require administrator access');
       }
+      const input = parse(streamRequestSchema, raw);
       requireIdle(active, id);
       const chat = get(id);
       const group = chat.chat_mode === 'group';
-      if (!group && (input.mode === 'group_next' || (input.mode === 'send' && input.speakerCharacterId))) {
+      if (!group && (input.mode === 'group_next' || ((input.mode === 'send' || input.mode === 'scene_cue') && input.speakerCharacterId))) {
         throw new ApiError(409, 'GROUP_REQUIRED', 'This conversation is not a group');
       }
       const tree = chats.tree(id);
@@ -702,11 +718,11 @@ export function chatRoutes(
       let target: Message | undefined;
       let parentId: string | null | undefined;
       let strategy: 'swipe' | 'branch' | undefined;
-      if (input.mode === 'send') {
+      if (input.mode === 'send' || input.mode === 'scene_cue') {
         parentId = input.parentMessageId;
         if (parentId) requireFound(tree.byId.get(parentId), 'Parent message');
         history = parentId === undefined ? original : tree.pathTo(parentId);
-        draft = { role: 'user', content: input.content };
+        if (input.mode === 'send') draft = { role: 'user', content: input.content };
         if (parentId !== undefined && parentId !== tree.leaf?.id) strategy = 'branch';
       } else if (input.mode === 'regenerate') {
         const selected = input.targetMessageId
@@ -727,7 +743,7 @@ export function chatRoutes(
       if (player && draft && draft.content.length > 16_000) throw new ApiError(400, 'MESSAGE_TOO_LONG', 'Message is too long');
       const refused = player && Boolean(draft && blockedPromptInput(draft.content));
       const regenerateHint = input.mode === 'regenerate' ? input.hint : undefined;
-      async function prepareReply(path: Message[], speaker: string, draft?: PromptMessage, continuation?: Message, previous?: Message[]) {
+      async function prepareReply(path: Message[], speaker: string, draft?: PromptMessage, continuation?: Message, previous?: Message[], cue?: ResolvedSceneCue) {
         const context = contextForChat(repos, chat, speaker);
         const { provider, preset, model } = context;
         if (!preset) throw new ApiError(409, 'PRESET_REQUIRED', 'Configure a prompt preset first');
@@ -737,8 +753,8 @@ export function chatRoutes(
         const inherited = settling ? pathState(chat, previous ?? path, speaker) : undefined;
         const baseState = settling ? initialState(stateConfig, inherited?.state) : undefined;
         const turnHint = !continuation ? regenerateHint : undefined;
-        const directorNote = draft && input.mode === 'send' ? input.directorNote : undefined;
-        const preview = (await promptFor(chat, path, draft, context, turnHint, directorNote))!;
+        const directorNote = [cue?.directive, draft && input.mode === 'send' ? input.directorNote : undefined].filter(Boolean).join('\n');
+        const preview = (await promptFor(chat, path, draft, context, turnHint, directorNote, cue))!;
         const effectiveMaxTokens = resolveEffectiveMaxTokens({
           baseMaxTokens: preview.stats.maxResponseTokens,
           pacing: chat.pacing_config,
@@ -756,7 +772,14 @@ export function chatRoutes(
           otherGroupNames,
           maxStops: 4,
         });
-        const upstreamMessages: PromptMessage[] = preview.messages.map(({ role, content }) => ({ role, content }));
+        const upstreamMessages: PromptMessage[] = preview.messages.map(({ role, content, source }) =>
+          (provider.type === 'anthropic' || provider.type === 'gemini') && source === 'history' && role === 'system'
+            ? { role: 'user', content: '[场景转场] ' + content } : { role, content });
+        if (cue && input.mode === 'scene_cue' && upstreamMessages.findLast(row => row.role !== 'system')?.role !== 'user') {
+          const at = preview.messages.findIndex(row => row.source === 'director_note');
+          upstreamMessages.splice(at < 0 ? upstreamMessages.length : at, 0,
+            { role: 'user', content: '[导演指令触发] 请承接上文并严格按本轮导演指令直接演出下一段回应。' });
+        }
         if (continuation) {
           const lastHistory = preview.messages.findLast((message) => message.source === 'history');
           if (lastHistory?.role !== 'assistant') {
@@ -782,9 +805,12 @@ export function chatRoutes(
           modelName: redactKey(model, provider.api_key), speaker,
         };
       }
-      const explicit = input.mode === 'send' || input.mode === 'group_next' ? input.speakerCharacterId : undefined;
+      const explicit = input.mode === 'send' || input.mode === 'scene_cue' || input.mode === 'group_next' ? input.speakerCharacterId : undefined;
       const speaker = group ? target ? target.speaker_character_id ?? chat.character_id
         : nextSpeaker(chat, history, explicit, draft?.content) : chat.character_id;
+      const cue = 'sceneCue' in input && input.sceneCue ? resolveSceneCue(input.sceneCue, {
+        isPlayer: player, targetSpeakerName: group ? characters.get(speaker)?.name : undefined,
+      }) : undefined;
       const user = cloudScope.getStore();
       const suggestions = user && playerDraftAssists.get(user.user.id);
       if (suggestions) {
@@ -797,7 +823,7 @@ export function chatRoutes(
       let handedOff = false;
       try {
         const first = await prepareReply(history, speaker, draft, input.mode === 'continue' ? target : undefined,
-          target ? tree.pathTo(target.parent_id) : undefined);
+          target ? tree.pathTo(target.parent_id) : undefined, cue);
 
         const estimate = (messages: PromptMessage[]) => messages.reduce((total, message) => total + tokenCounter.countMessage(message), 0);
         if (!refused) reservation?.allowance(estimate(first.upstreamMessages));
@@ -810,12 +836,14 @@ export function chatRoutes(
         const replyMeta = (prepared: typeof first) => group
           ? { model: prepared.modelName, speaker: prepared.context.character.name } : { model: prepared.modelName };
         const started = transaction(db, () => {
+          const cueMessage = cue?.recordInHistory ? chats.addMessage(id, 'system', cue.dividerContent, { sceneCue: cue.meta }, parentId) : undefined;
+          const chainParent = cueMessage?.id ?? parentId;
           let userMessageId: string | undefined;
-          if (input.mode === 'send') userMessageId = chats.addMessage(id, 'user', input.content, {}, parentId).id;
+          if (input.mode === 'send') userMessageId = chats.addMessage(id, 'user', input.content, {}, chainParent).id;
           const assistant = input.mode === 'continue' && target ? target
             : strategy === 'swipe' && target ? chats.appendSwipe(id, target, replyMeta(first))
-            : chats.addMessage(id, 'assistant', '', replyMeta(first), userMessageId ?? parentId, group ? speaker : null);
-          return { userMessageId, assistant };
+            : chats.addMessage(id, 'assistant', '', replyMeta(first), userMessageId ?? chainParent, group ? speaker : null);
+          return { userMessageId, assistant, cueMessage };
         });
         const controller = new AbortController();
         active.set(id, controller);
@@ -876,6 +904,7 @@ export function chatRoutes(
 
             try {
               await emit('start', {
+                ...(turn.cueMessage && { cueMessage: player ? sanitizeMessageForPlayer(turn.cueMessage, false) : turn.cueMessage }),
                 userMessageId: turn.userMessageId, assistantMessageId: turn.assistant.id, strategy: turn.strategy,
                 ...(group && { speakerCharacterId: prepared.speaker }),
                 ...(!player && (group || settling) && input.mode !== 'continue' ? { state: inherited ? { ...inherited, delta: {} } : null } : {}),
@@ -1009,7 +1038,7 @@ export function chatRoutes(
           }
 
           try {
-            const turns = group && chat.group_config.activation_strategy !== 'manual' && (input.mode === 'send' || input.mode === 'group_next')
+            const turns = group && chat.group_config.activation_strategy !== 'manual' && (input.mode === 'send' || input.mode === 'scene_cue' || input.mode === 'group_next')
               ? chat.group_config.auto_continue_count : 1;
             if (!await runTurn(first, { ...started, strategy }, turns > 1)) return;
             for (let turn = 1; turn < turns && !controller.signal.aborted; turn++) {
@@ -1019,7 +1048,7 @@ export function chatRoutes(
               if (controller.signal.aborted) break;
               reservation?.allowance(estimate(prepared.upstreamMessages));
               const assistant = chats.addMessage(id, 'assistant', '', replyMeta(prepared), undefined, speaker);
-              if (!await runTurn(prepared, { assistant, userMessageId: undefined }, turn + 1 < turns)) break;
+              if (!await runTurn(prepared, { assistant, userMessageId: undefined, cueMessage: undefined }, turn + 1 < turns)) break;
             }
           } catch (error) {
             if (!controller.signal.aborted) {

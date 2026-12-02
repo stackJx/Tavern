@@ -285,3 +285,26 @@ test('charges draft polishing to the player and isolates chat ownership', async 
   expect((await result.json()).polished).toContain('@Zora');
   expect((await (await req('/auth/quota','GET',undefined,user.token)).json()).messages_used).toBe(1);
 });
+
+test('only server presets drive player scenes and stored markers cannot be rewritten',async()=>{
+  const user=await player(await admin(),'scene-reader');
+  const room=await chat(user.token);
+  const path='/chats/'+room.id+'/messages/stream';
+  const cue={type:'time_skip',presetId:'time_next_morning'};
+  for(const key of ['text','location','atmosphere']){
+    expect((await req(path,'POST',{mode:'scene_cue',sceneCue:{...cue,[key]:'custom'}},user.token)).status).toBe(403);
+  }
+  expect((await req(path,'POST',{mode:'scene_cue',sceneCue:cue,directorNote:'custom'},user.token)).status).toBe(403);
+  expect((await req(path,'POST',{mode:'scene_cue',sceneCue:{...cue,type:'event'}},user.token)).status).toBe(400);
+  stream=()=>new Response(reply('次日清晨。'));
+  for(const input of [{mode:'scene_cue'},{mode:'send',content:'早。'}]){
+    const response=await req(path,'POST',{...input,sceneCue:cue},user.token);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('"cueMessage"');
+  }
+  const saved=await (await req('/chats/'+room.id,'GET',undefined,user.token)).json();
+  expect(saved.messages.at(-1).content).toBe('次日清晨。');
+  const marker=saved.messages.find((m:{role:string})=>m.role==='system');
+  expect(marker.metadata.sceneCue).toMatchObject({...cue,summary:'次日清晨'});
+  expect((await req('/chats/'+room.id+'/messages/'+marker.id,'PATCH',{content:'custom'},user.token)).status).toBe(403);
+});

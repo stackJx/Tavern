@@ -28,6 +28,7 @@ const fixture = () => {
       const payload = {
         prompt: '1girl, silver hair, amber eyes, dark trench coat, foggy alley, rim lighting',
         negative_prompt: 'bad anatomy, text, watermark',
+        change_note: '已调整光影',
         extracted_anchor: 'silver hair, amber eyes, fitted dark trench coat, brass pocket watch',
       };
       const data = { choices: [{ delta: { content: JSON.stringify(payload) } }] };
@@ -160,18 +161,25 @@ test('scene illustration prompt injects persona appearance, group co-speakers, t
   expect(payload.triggeredLore).toMatchObject([{ name: '暗门阁楼', visual_lore: '堆满黄铜齿轮与老式挂钟的昏暗木质阁楼' }]);
   expect(payload.userNotes).toBe('突出黄铜怀表的特写反光');
 
+  const idea = await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', { refineInstruction: '改为雨夜' });
+  expect(idea.changeNote).toBe('已调整光影');
+  const grounded = JSON.parse((calls.at(-1)!.body.messages as {content:string}[])[1].content);
+  expect(grounded).toMatchObject({modification_idea:'改为雨夜', visual_anchor:payload.visual_anchor, coSpeakers:payload.coSpeakers, triggeredLore:payload.triggeredLore});
   calls = [];
   const refined = await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', {
     aspectRatio: '16:9',
     style: 'cinematic',
     basePrompt: 'Two investigators inspecting a brass pocket watch on a wooden attic table under warm lamp light',
+    baseNegativePrompt: 'text, crowds',
     refineInstruction: '改成雨夜冷蓝色月光从天窗照进来',
   });
   expect(refined.prompt).toBeTruthy();
+  expect(refined.changeNote).toBe('已调整光影');
   const refineLlm = calls[0].body.messages as { content: string }[];
   expect(refineLlm[0].content).toContain('minimal targeted edit');
   expect(JSON.parse(refineLlm[1].content)).toMatchObject({
     basePrompt: 'Two investigators inspecting a brass pocket watch on a wooden attic table under warm lamp light',
+    baseNegativePrompt: 'text, crowds',
     refineInstruction: '改成雨夜冷蓝色月光从天窗照进来',
   });
 });

@@ -1,6 +1,9 @@
+import { rewriteImagePrompt, redactArtText, modificationGuide } from './prompt-refine.js';
+export { redactArtText } from './prompt-refine.js';
+import { ApiError } from '../../routes/http.js';
 import { z } from 'zod';
 import { visualAnchorMaxLength } from '@tavern/shared';
-import type { ArtStyle, Character, CharacterArtTarget, ImagePromptDialect } from '@tavern/shared';
+import type { ArtAspectRatio, ArtStyle, Character, CharacterArtTarget, ImagePromptDialect } from '@tavern/shared';
 import type { Repositories } from '../../db/repositories/index.js';
 import { generateDraft } from '../ai-assist/index.js';
 import type { createAdapters } from '../providers/index.js';
@@ -12,6 +15,10 @@ export type ArtPromptOptions = {
   provider_id?: string;
   model_override?: string;
   image_provider_id?: string;
+  current_prompt?: string;
+  current_negative_prompt?: string;
+  refine_instruction?: string;
+  aspect_ratio?: ArtAspectRatio;
   extract_anchor?: boolean;
 };
 export type ArtPromptContext = { repos: Repositories; adapters: ReturnType<typeof createAdapters>; signal: AbortSignal };
@@ -22,23 +29,17 @@ export interface RefinedArtPrompt {
   dialect: ImagePromptDialect;
   negative_prompt?: string;
   extracted_anchor?: string;
+  change_note?: string;
 }
 
 const schema = z.object({
+  change_note: z.string().trim().max(120).optional(),
   prompt: z.string().trim().min(1).max(4000),
   negative_prompt: z.string().trim().max(2000).optional(),
   extracted_anchor: z.string().trim().max(visualAnchorMaxLength).optional(),
 });
 
 export const cleanVisualText = (text: string) => text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
-
-export function redactArtText(repos: Repositories, value: string) {
-  const secrets = [...repos.providers.list(), ...repos.imageProviders.list(), ...repos.ttsProviders.list()]
-    .flatMap(provider => [provider.api_key, ...Object.values(provider.extra_headers)])
-    .filter(Boolean).sort((a,b) => b.length - a.length);
-  for (const secret of secrets) value = value.replaceAll(secret, '[redacted]');
-  return value;
-}
 
 export function characterVisualAnchor(repos: Repositories, character?: Partial<Pick<Character, 'extensions'>>) {
   const anchor = character?.extensions?.tavern_visual_anchor;
@@ -82,14 +83,22 @@ export async function refineArtPrompt(
 ): Promise<RefinedArtPrompt> {
   const { repos, adapters, signal } = context;
   const redact = (_: string, value: unknown) => typeof value === 'string' ? redactArtText(repos, value) : value;
-  const input = JSON.parse(JSON.stringify({ source, notes: options.extra_notes ?? '' }, redact));
+  const input = JSON.parse(JSON.stringify({ source, notes: options.extra_notes ?? '', aspectRatio: options.aspect_ratio, modification_idea: options.refine_instruction }, redact));
   const imageProvider = targetImageProvider(repos, options.image_provider_id);
   const dialect = resolvePromptDialect(imageProvider);
   const styleText = stylePromptFor(options.style, dialect);
-  const guide = brief + '. Style: ' + styleText + '. Clean full-bleed artwork with no text, logos, frames, or watermarks.';
+  const guide = redactArtText(repos, brief) + '. Style: ' + styleText + '. Clean full-bleed artwork with no text, logos, frames, or watermarks.';
   const provider = options.provider_id ? repos.providers.get(options.provider_id) : repos.providers.getDefault();
   const model = options.model_override || provider?.default_model;
   const extractAnchor = Boolean(options.extract_anchor && !source.visual_anchor);
+  if (options.current_prompt?.trim()) {
+    if (!provider || !model) throw new ApiError(409, 'PROVIDER_REQUIRED', 'Configure a chat model to refine image prompts');
+    const result = await rewriteImagePrompt({ ...context, provider, model, dialect, scope, styleText,
+      basePrompt: options.current_prompt, baseNegativePrompt: options.current_negative_prompt, refineInstruction: options.refine_instruction,
+      aspectRatio: options.aspect_ratio, visual_anchor: source.visual_anchor, referenceContext: { source, brief, notes: options.extra_notes }, extractAnchor });
+    return { prompt: result.prompt, negative_prompt: result.negativePrompt, extracted_anchor: result.extractedAnchor,
+      change_note: result.changeNote, fallback: false, dialect };
+  }
   if (provider && model) {
     try {
       const result = await generateDraft({
@@ -98,7 +107,7 @@ export async function refineArtPrompt(
         adapter: adapters[provider.type],
         schema,
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-        instructions: buildDialectInstructions(dialect, guide, Boolean(source.visual_anchor), extractAnchor),
+        instructions: buildDialectInstructions(dialect, guide, Boolean(source.visual_anchor), extractAnchor) + (options.refine_instruction ? modificationGuide : ''),
         input,
       });
       const negative = result.negative_prompt?.trim()
@@ -109,6 +118,7 @@ export async function refineArtPrompt(
         : undefined;
       return {
         prompt: redactArtText(repos, result.prompt),
+        ...(result.change_note && { change_note: redactArtText(repos, result.change_note) }),
         fallback: false,
         dialect,
         ...(negative ? { negative_prompt: negative } : {}),
@@ -119,7 +129,7 @@ export async function refineArtPrompt(
   const traits = cleanVisualText(Object.values(source).flat().filter((value) => value !== undefined).map(String).join(', ') + ' ' + (options.extra_notes ?? '')).slice(0, 1500);
   const negative = dialect === 'booru_tags' ? defaultNegativePrompt(dialect, scope) : undefined;
   return {
-    prompt: redactArtText(repos, guide + (traits ? ' Visual references: ' + traits : '')),
+    prompt: redactArtText(repos, guide + (traits ? ' Visual references: ' + traits : '') + (options.refine_instruction ? ' Requested adjustment: ' + options.refine_instruction : '')),
     fallback: true,
     dialect,
     ...(negative ? { negative_prompt: negative } : {}),

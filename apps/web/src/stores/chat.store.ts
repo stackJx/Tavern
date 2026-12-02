@@ -267,12 +267,18 @@ export const useChat = create<ChatState>((set, get) => ({
                 : messages.findLastIndex((message) => message.role === 'assistant');
               if (index !== -1) messages = messages.slice(0, index);
             }
-            if (first && input.mode === 'send') {
+            if (first && (input.mode === 'send' || input.mode === 'scene_cue')) {
               const optimistic = messages.find(({ id }) => id === optimisticUserId);
               messages = sendHistory(messages.filter(({ id }) => id !== optimisticUserId && id !== optimisticAssistantId), input.parentMessageId);
+              const cue = frame.data.cueMessage;
+              if (cue && !messages.some(message => message.id === cue.id)) {
+                const next = messages.findIndex(message => message.id === frame.data.userMessageId || message.id === assistantId);
+                const at = next < 0 ? messages.length : next;
+                messages = [...messages.slice(0, at), cue, ...messages.slice(at)];
+              }
               const userId = frame.data.userMessageId;
-              if (userId && !messages.some(({ id }) => id === userId)) {
-                messages = [...messages, optimistic ? { ...optimistic, id: userId }
+              if (input.mode === 'send' && userId && !messages.some(({ id }) => id === userId)) {
+                messages = [...messages, optimistic ? { ...optimistic, id: userId, parent_id: messages.at(-1)?.id ?? null, seq: (messages.at(-1)?.seq ?? 0) + 1 }
                   : runningMessage(userId, 'user', { ...detail, messages }, input.content)];
               }
             }

@@ -1,3 +1,4 @@
+import { parseSceneCueMeta } from '@tavern/shared';
 import type { ChatDetail, Message, Role } from '@tavern/shared';
 
 export interface ImportedTurn {
@@ -81,6 +82,11 @@ export function exportChat(detail: ChatDetail, nodes: Message[], format: 'markdo
   const title = markdown ? '# ' + escape(detail.title) : detail.title;
   const header = `${title}\n\n角色：${escape(detail.character.name)}\n人设：${escape(persona)}`;
   const story = detail.messages.map((message) => {
+    const cue = message.role === 'system' && parseSceneCueMeta(message.metadata);
+    if (cue) {
+      const title = '✦ ' + escape(cue.label) + ' · ' + escape(cue.summary);
+      return markdown ? '---\n\n*' + title + '*\n\n---' : '--- ' + title + ' ---';
+    }
     const defaultSpeaker = message.role === 'assistant' ? detail.character.name : message.role === 'user' ? persona : '系统';
     const speaker = escape(typeof message.metadata.speaker === 'string' ? message.metadata.speaker : defaultSpeaker) + '：';
     return `${markdown ? '**' + speaker + '**' : speaker}\n${message.content}`;

@@ -14,7 +14,7 @@ export const lorebooksApi = {
   batchDeleteEntries: (id: string, ids: string[]) => json<BatchDeleteResult>(path(id) + '/entries/batch-delete', 'POST', { ids }),
   remove: (id: string) => json(path(id), 'DELETE'),
   artPrompt: (id: string, input: WorldArtPromptInput, signal?: AbortSignal) =>
-    json<{ prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string }>(
+    json<{ prompt: string; change_note?: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string }>(
       path(id) + '/art/prompt', 'POST', input, signal),
   generateArt: (id: string, input: WorldArtGenerateInput, signal?: AbortSignal) =>
     json<{ lorebook: LorebookWithEntries; asset_path: string; prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string }>(

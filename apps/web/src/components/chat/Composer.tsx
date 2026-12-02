@@ -1,3 +1,4 @@
+import { SceneDirectorPanel, type ArmedCue } from './SceneDirectorPanel';
 import { AtSign, ChevronDown, Clapperboard, Lightbulb, Send, Square, WandSparkles, Sparkles, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { DRAFT_POLISH_STYLE_OPTIONS, pacingConfigSchema } from '@tavern/shared';
 import type { ChatDetail, DraftPolishStyle, PacingMode, ReplyLength } from '@tavern/shared';
@@ -8,7 +9,7 @@ import { useAction } from '../../lib/actions';
 import { useAccount, usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { useUI } from '../../stores/ui.store';
-import { Button, Input, Textarea } from '../ui';
+import { Button, Textarea } from '../ui';
 import { GroupRosterBar } from './GroupRosterBar';
 
 const pacingLabels = { beat: '一拍', balanced: '自然', story: '展开', off: '自由推进' } satisfies Record<PacingMode, string>;
@@ -46,7 +47,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
   useEffect(() => () => polishAbort.current?.abort(), []);
   const pacing = chat.pacing_config ?? defaultPacing;
   const [directorOpen, setDirectorOpen] = useState(false);
-  const [directorNote, setDirectorNote] = useState('');
+  const [armedCue, setArmedCue] = useState<ArmedCue>();
   const [suggestions, setSuggestions] = useState<string[]>();
   const suggestAbort = useRef<AbortController>(undefined);
   useEffect(() => () => suggestAbort.current?.abort(), []);
@@ -111,19 +112,20 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
       }
     });
   }
-  const send = () => {
+  const send = (selection = armedCue) => {
     if (canSend && !useChat.getState().generation) {
       setCaret(null);
       suggestAbort.current?.abort();
       resetPolish();
-      void generate(chat.id, { mode: 'send', content: draft, directorNote: !player && directorOpen ? directorNote.trim() || undefined : undefined });
-      setDirectorNote('');
+      void generate(chat.id, { mode: 'send', content: draft, ...(selection && { sceneCue: selection.sceneCue }), ...(selection?.speakerCharacterId && { speakerCharacterId: selection.speakerCharacterId }) });
+      setArmedCue(undefined);
       setDirectorOpen(false);
       setSuggestions(undefined);
     }
   };
   function requestSuggestions() {
     if (!ready || suggestAbort.current) return;
+    setDirectorOpen(false);
     const controller = new AbortController();
     suggestAbort.current = controller;
     setSuggestions(undefined);
@@ -153,10 +155,19 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
     <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
       {isGroup && <GroupRosterBar chat={chat} disabled={!ready}
         speak={(speakerCharacterId) => { setCaret(null); void generate(chat.id, { mode: 'group_next', speakerCharacterId }); }} />}
-      {!player && directorOpen && <div className="composer-director" id={directorId}>
-        <Input aria-label="本轮导演指令" autoFocus maxLength={500} value={directorNote}
-          placeholder="仅本轮生效，例如「让他注意到桌上的旧怀表」，发送后自动清空"
-          onChange={(event) => setDirectorNote(event.target.value)} />
+      {directorOpen && <div id={directorId}><SceneDirectorPanel chat={chat} player={player} ready={ready} hasDraft={!!draft.trim()} initial={armedCue}
+        onClose={() => setDirectorOpen(false)}
+        onAttach={selection => { if (draft.trim()) send(selection); else { setArmedCue(selection); setDirectorOpen(false); } }}
+        onDirectRun={({sceneCue, speakerCharacterId}) => {
+          if (!ready || useChat.getState().generation) return;
+          suggestAbort.current?.abort(); resetPolish(); setSuggestions(undefined); setCaret(null);
+          void generate(chat.id, {mode:'scene_cue', sceneCue, ...(speakerCharacterId && {speakerCharacterId})});
+          setArmedCue(undefined); setDirectorOpen(false);
+        }} /></div>}
+      {!directorOpen && armedCue && <div className="composer-cue-banner">
+        <span>✦ 将随下条消息触发：{armedCue.summaryLabel}</span>
+        <Button size="sm" variant="ghost" onClick={()=>setDirectorOpen(true)}>修改</Button>
+        <Button size="sm" variant="ghost" onClick={()=>setArmedCue(undefined)}>取消</Button>
       </div>}
       {suggestions && <div className="composer-suggestions toolbar" role="group" aria-label="回复灵感">
         {suggestions.length ? suggestions.map((text, index) =>
@@ -238,9 +249,12 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
                 change={(reply_length) => void pacingAction.run(() => patch(chat.id, { pacing_config: { reply_length } }))} />
             </Popover.Content></Popover.Portal>
           </Popover.Root>
-          {!player && <Button variant={directorOpen ? 'secondary' : 'ghost'} size="sm" aria-expanded={directorOpen}
-            aria-controls={directorOpen ? directorId : undefined} aria-label="本轮导演指令"
-            onClick={() => setDirectorOpen((open) => !open)}><Clapperboard />导演</Button>}
+          <Button disabled={!ready} variant={directorOpen || armedCue ? 'secondary' : 'ghost'} size="sm" aria-expanded={directorOpen}
+            aria-controls={directorOpen ? directorId : undefined} aria-label="导演"
+            onClick={() => setDirectorOpen((open) => {
+              if (!open) { suggestAbort.current?.abort(); setSuggestions(undefined); }
+              return !open;
+            })}><Clapperboard />导演</Button>
           {suggestionAction.busy
             ? <Button variant="ghost" size="sm" onClick={() => suggestAbort.current?.abort()}><Square />取消灵感</Button>
             : <Button variant="ghost" size="sm" disabled={!ready} onClick={requestSuggestions}><Lightbulb />灵感</Button>}

@@ -1,3 +1,4 @@
+import { PromptPolishBar, usePromptVersions } from './PromptPolishBar';
 import { ART_STYLE_OPTIONS } from '@tavern/shared';
 import type { ChatDetail, GenerateIllustrationRequest, ImageJob, ImagePromptDialect, Message, MessageIllustration } from '@tavern/shared';
 import { Copy, Download, Image, ImagePlus, LoaderCircle, Sparkles, Trash2 } from 'lucide-react';
@@ -23,8 +24,9 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
   const [style, setStyle] = useState(regenerate?.style ?? list.find(({ id }) => id === providerId)?.default_style ?? 'anime');
   const [aspectRatio, setRatio] = useState<NonNullable<GenerateIllustrationRequest['aspectRatio']>>('16:9');
   const [userNotes, setUserNotes] = useState('');
-  const [prompt, setPrompt] = useState(regenerate?.prompt_used ?? '');
-  const [negativePrompt, setNegativePrompt] = useState('');
+  const versions = usePromptVersions(regenerate?.prompt_used);
+  const {prompt, setPrompt, negativePrompt, setNegativePrompt} = versions;
+  const autoSeeded = useRef(false);
   const [dialect, setDialect] = useState<ImagePromptDialect>();
   const [manual, setManual] = useState(Boolean(regenerate) || !canDescribe);
   const promptAction = useAction();
@@ -42,6 +44,29 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
   const busy = promptAction.busy;
   const autoPrompt = canDescribe && !manual;
   const showNegative = Boolean(dialect === 'booru_tags' || selectedProvider?.type === 'comfyui' || negativePrompt.trim());
+  function assist(fromScratch = false) {
+    if (!canDescribe || !providerId || abort.current) return;
+    autoSeeded.current = true;
+    const controller = new AbortController();
+    abort.current = controller;
+    setManual(true);
+    void promptAction.run(async () => {
+      try {
+        const result = await imageApi.prompt(chat.id, message.id, {
+          ...base, basePrompt: fromScratch ? undefined : prompt.trim() || undefined,
+          baseNegativePrompt: fromScratch ? undefined : negativePrompt.trim() || undefined,
+          refineInstruction: fromScratch ? undefined : versions.instruction.trim() || undefined,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        versions.accept({prompt:result.prompt, negativePrompt:result.negativePrompt ?? ''}, fromScratch, result.changeNote);
+        setDialect(result.dialect);
+      } catch (error) { if (!controller.signal.aborted) throw error; }
+      finally { abort.current = undefined; }
+    });
+  }
+  useEffect(() => {
+    if (manual && canDescribe && providerId && !regenerate && !prompt.trim() && !autoSeeded.current && !busy) assist(true);
+  }, [manual, canDescribe, providerId, regenerate, prompt, busy]);
   return <Dialog open title="画插画" onOpenChange={(open) => { if (!open) close(); }} className="phase5-dialog">
     <form className="stack" onSubmit={(event) => {
       event.preventDefault();
@@ -70,7 +95,7 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
         {canDescribe && <Button aria-pressed={autoPrompt} variant={autoPrompt ? 'primary' : 'secondary'} disabled={busy}
           onClick={() => setManual(false)}><Sparkles />智能一键生成</Button>}
         <Button aria-pressed={manual} variant={manual ? 'primary' : 'secondary'} disabled={busy}
-          onClick={() => setManual(true)}>手动调整提示词</Button>
+          onClick={() => setManual(true)}>调整与润色提示词</Button>
         {dialect === 'booru_tags' && <Badge variant="info">Tag 模式</Badge>}
       </div>
       {autoPrompt && <>
@@ -83,25 +108,12 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
       {manual && <>
         <Field label="画面描述" hint="留空时使用当前消息正文。">{(id) =>
           <Textarea id={id} rows={5} maxLength={8000} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} />}</Field>
+        {canDescribe && <PromptPolishBar versions={versions} busy={busy} disabled={!providerId} onRun={assist} onCancel={()=>abort.current?.abort()}/>}
         {showNegative && <Field label="负向提示词">{(id) =>
           <Textarea id={id} rows={2} maxLength={2000} value={negativePrompt} disabled={busy} onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
       </>}
       <div className="toolbar">
-        {canDescribe && <Button loading={busy} disabled={!providerId} onClick={() => {
-          const controller = new AbortController();
-          abort.current = controller;
-          setManual(true);
-          void promptAction.run(async () => {
-            try {
-              const result = await imageApi.prompt(chat.id, message.id, base, controller.signal);
-              if (!controller.signal.aborted) {
-                setPrompt(result.prompt);
-                if (result.negativePrompt !== undefined) setNegativePrompt(result.negativePrompt);
-                if (result.dialect) setDialect(result.dialect);
-              }
-            } catch (error) { if (!controller.signal.aborted) throw error; }
-          });
-        }}><Sparkles />先预览画面描述</Button>}
+        {autoPrompt && <Button loading={busy} disabled={!providerId} onClick={()=>assist(true)}><Sparkles />先预览画面描述</Button>}
         <Button type="submit" variant="primary" disabled={busy || !providerId}><ImagePlus />生成插画</Button>
       </div>
     </form>

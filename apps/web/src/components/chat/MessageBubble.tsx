@@ -1,3 +1,4 @@
+import { parseSceneCueMeta } from '@tavern/shared';
 import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2, WandSparkles } from 'lucide-react';
 import { cleanForSpeech } from '@tavern/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -66,16 +67,20 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
   function changeGreeting(index: number) {
     void run(() => edit(chat.id, message.id, { greetingIndex: (index + greetingCount) % greetingCount }));
   }
-  return <article className={'message ' + (user ? 'message-user' : 'message-assistant')} aria-label={name + '的消息'}>
-    <div className="message-byline"><Avatar name={name} path={avatar} className="message-avatar" />
+  const cue = message.role === 'system' ? parseSceneCueMeta(message.metadata) : undefined;
+  return <article className={'message ' + (cue ? 'message-scene-cue' : user ? 'message-user' : 'message-assistant')} aria-label={name + '的消息'}>
+    {cue ? <div className="scene-cue-heading"><div className="scene-cue-pill"><Badge>{cue.label}</Badge><strong>{cue.summary}</strong>
+      {cue.targetSpeakerName && <span className="muted text-xs">{cue.targetSpeakerName}</span>}
+      <time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time>
+    </div></div> : <div className="message-byline"><Avatar name={name} path={avatar} className="message-avatar" />
       <strong>{name}</strong><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       {swipes > 1 && model && <Badge className="message-model" title={model}>{model}</Badge>}
       {flowing && <Badge variant="accent">生成中</Badge>}
       {message.metadata.trimmed === true && <Badge title="已回溯至最后一个完整句末标点">已修剪尾句</Badge>}
       {message.metadata.status === 'aborted' && <Badge>已停止</Badge>}
       {message.metadata.status === 'error' && <Badge variant="warning">生成中断</Badge>}
-    </div>
-    <div className="message-content">
+    </div>}
+    {(!cue || editing) && <div className="message-content">
       {reasoning && <Collapsible className="reasoning" label="思考过程" icon={<Brain size={17} />}><Suspense fallback={<p className="pre-wrap">{reasoning}</p>}><Markdown>{reasoning}</Markdown></Suspense></Collapsible>}
       {editing ? <form className="stack" onSubmit={(event) => {
         event.preventDefault();
@@ -91,7 +96,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
         </div></form>
       : displayContent ? <Suspense fallback={<p className="pre-wrap">{displayContent}</p>}><Markdown>{displayContent}</Markdown></Suspense> : flowing && generation ? <GenerationStatus generation={generation} />
         : mayChooseGreeting ? <p className="muted text-sm">这条开场白为空</p> : null}
-    </div>
+    </div>}
     {!player && !editing && !optimistic && isAssistant && <IllustrationControls chat={chat} message={message} thumbnails />}
     {!editing && !optimistic && latestAssistant && canRewrite && !generation
       && (message.metadata.trimmed === true || Array.from(cleanForSpeech(displayContent)).length > 900)
@@ -105,7 +110,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
         content: stripStateBlock(message.content).trim().slice(0, 4000),
         scope: chat.vault_config.inherit_character_vault ? 'character' : 'chat' }} /></Suspense>}
     {!editing && !optimistic && <div className="message-actions">
-      <Tooltip label="复制消息"><Button variant="ghost" size="icon" aria-label="复制消息" disabled={!message.content} onClick={() => void run(() => copyText(message.content), '已复制消息')}><Copy /></Button></Tooltip>
+      {!cue && <Tooltip label="复制消息"><Button variant="ghost" size="icon" aria-label="复制消息" disabled={!message.content} onClick={() => void run(() => copyText(message.content), '已复制消息')}><Copy /></Button></Tooltip>}
       {provider && <Tooltip label={speechLabel}>
         <Button variant="ghost" size="icon" aria-label={speechLabel} disabled={!message.content || flowing} onClick={() => {
           if (playback && playback !== 'ready') { useSpeech.getState().stop(speechKey); return; }
@@ -115,7 +120,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
           });
         }}>{playback && playback !== 'ready' ? <Square /> : <Volume2 />}</Button>
       </Tooltip>}
-      <Tooltip label="编辑消息"><Button variant="ghost" size="icon" disabled={acting} aria-label="编辑消息" onClick={() => { setContent(message.content); setEditing(true); }}><Pencil /></Button></Tooltip>
+      {(!player || message.role !== 'system') && <Tooltip label="编辑消息"><Button variant="ghost" size="icon" disabled={acting} aria-label="编辑消息" onClick={() => { setContent(cue?.summary ?? message.content); setEditing(true); }}><Pencil /></Button></Tooltip>}
       {isAssistant && <Tooltip label={latest ? '再刷一版' : '重生成并分叉'}>
         <Button variant="ghost" size="icon" aria-label={latest ? '再刷一版' : '重生成并分叉'} disabled={!chat.model || !chat.provider || Boolean(generation)}
           onClick={() => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id })}><RefreshCw /></Button>
@@ -128,7 +133,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
       })}><Scissors /></Button></Tooltip>
       <DropdownMenu trigger={<Button variant="ghost" size="icon" aria-label="更多消息操作" disabled={acting}><Ellipsis /></Button>} items={[
         ...(canRewrite && !latestAssistant ? rewrites : []),
-        ...(!player ? [{ label: '收藏为永久回忆', icon: <BookMarked size={15} />, select: () => setRemember(true) }] : []),
+        ...(!player && !cue ? [{ label: '收藏为永久回忆', icon: <BookMarked size={15} />, select: () => setRemember(true) }] : []),
         { label: '从此处另存为新会话', icon: <Copy size={15} />, select: () => void run(async () => {
           const copy = await chatsApi.cloneBranch(chat.id, message.id);
           setDetail(copy);

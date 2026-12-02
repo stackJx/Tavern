@@ -31,7 +31,12 @@ const artOptions = {
   style: artStyleSchema.default('anime'),
   provider_id: idSchema.optional(),
 };
+export const IMAGE_PROMPT_REFINE_CHIPS = ['拉近特写', '改为全身或远景', '增强电影感与光影对比', '简化背景减少杂物', '转为雨夜冷色调', '暖阳逆光氛围', '表情更柔和自然'] as const;
 const promptOptions = {
+  current_prompt: z.string().trim().max(4000).optional(),
+  current_negative_prompt: z.string().trim().max(2000).optional(),
+  refine_instruction: z.string().trim().max(500).optional(),
+  aspect_ratio: artAspectRatioSchema.optional(),
   ...artOptions,
   extra_notes: z.string().max(1000).default(''),
   model_override: z.string().max(200).optional(),

@@ -1,3 +1,4 @@
+import { SCENE_CUE_PRESET_IDS, findSceneCuePreset } from '../constants/scene-cues.js';
 import { z } from 'zod';
 import { chatVaultConfigSchema } from './vault.js';
 import type { VaultRecall } from './vault.js';
@@ -166,9 +167,29 @@ export const messageSchema = z.object({
   branch: branchInfoSchema.optional(),
   ...timestamps,
 });
+export const sceneCueTypeSchema = z.enum(['time_skip', 'scene_change', 'character_prompt', 'event']);
+export const sceneCuePresetIdSchema = z.enum(SCENE_CUE_PRESET_IDS);
+export const sceneCueInputSchema = z.strictObject({
+  type: sceneCueTypeSchema, presetId: sceneCuePresetIdSchema.optional(),
+  text: z.string().trim().max(300).optional(), location: z.string().trim().max(120).optional(),
+  atmosphere: z.string().trim().max(120).optional(), recordInHistory: z.boolean().optional(),
+}).superRefine((input, ctx) => {
+  if (!(input.presetId || input.text || input.location || input.atmosphere))
+    ctx.addIssue({ code: 'custom', message: 'Choose a preset or enter a scene cue' });
+  if (input.presetId && findSceneCuePreset(input.presetId)?.type !== input.type)
+    ctx.addIssue({ code: 'custom', path: ['presetId'], message: 'Preset must match cue type' });
+});
+export const sceneCueMetaSchema = z.object({
+  type: sceneCueTypeSchema, presetId: sceneCuePresetIdSchema.optional(), label: z.string().trim().min(1).max(32),
+  summary: z.string().trim().min(1).max(240), targetSpeakerName: z.string().trim().max(120).optional(),
+});
+export type SceneCueInput = z.infer<typeof sceneCueInputSchema>;
+export type SceneCueMeta = z.infer<typeof sceneCueMetaSchema>;
+export const parseSceneCueMeta = (metadata: Record<string, unknown>) => sceneCueMetaSchema.safeParse(metadata.sceneCue).data;
 export const streamRequestSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('send'), content: z.string().refine((content) => content.trim().length > 0),
-    parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional(), directorNote: z.string().trim().max(500).optional() }),
+    sceneCue: sceneCueInputSchema.optional(), parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional(), directorNote: z.string().trim().max(500).optional() }),
+  z.object({ mode: z.literal('scene_cue'), sceneCue: sceneCueInputSchema, parentMessageId: idSchema.nullable().optional(), speakerCharacterId: idSchema.optional() }),
   z.object({ mode: z.literal('group_next'), speakerCharacterId: idSchema.optional() }),
   z.object({ mode: z.literal('regenerate'), targetMessageId: idSchema.optional(), strategy: z.enum(['auto', 'swipe', 'branch']).default('auto'), hint: regenerateHintSchema.optional() }),
   z.object({ mode: z.literal('continue') }),
@@ -236,7 +257,7 @@ export type Message = z.infer<typeof messageSchema>;
 export type StreamRequest = z.infer<typeof streamRequestSchema>;
 export type Usage = z.infer<typeof usageSchema>;
 export interface ChatSseEvents {
-  start: { userMessageId?: string; assistantMessageId: string; strategy?: 'swipe' | 'branch'; state?: MessageState | null; speakerCharacterId?: string };
+  start: { cueMessage?: Message; userMessageId?: string; assistantMessageId: string; strategy?: 'swipe' | 'branch'; state?: MessageState | null; speakerCharacterId?: string };
   reasoning: { text: string };
   delta: { text: string };
   done: { message: Message; usage?: Usage; memoryHint?: MemoryHint; state?: MessageState; hasMore?: boolean };

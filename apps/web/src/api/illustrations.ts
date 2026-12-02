@@ -15,7 +15,7 @@ export const imageApi = {
   testProvider: (id: string) => json<{ ok: boolean; format: string; bytes: number; durationMs?: number; previewDataUrl?: string }>(
     providers + '/' + segment(id) + '/test', 'POST'),
   prompt: (chat: string, message: string, args: GenerateIllustrationRequest, signal?: AbortSignal) =>
-    json<{ prompt: string; negativePrompt?: string; dialect?: ImagePromptDialect; style: string; swipeIndex: number }>(
+    json<{ prompt: string; changeNote?: string; negativePrompt?: string; dialect?: ImagePromptDialect; style: string; swipeIndex: number }>(
       scene(chat, message) + '/prompt', 'POST', args, signal),
   create: (chat: string, message: string, args: GenerateIllustrationRequest, signal?: AbortSignal) =>
     json<MessageIllustration>(scene(chat, message), 'POST', args, signal),

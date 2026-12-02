@@ -14,7 +14,7 @@ export function guardFor({ character, preset, lorebooks }: ProtectedContext, pre
   for (const book of lorebooks) for (const entry of book.entries) if (hit.has(entry.id)) sensitive.push(entry.content);
   for (const block of preset?.prompt_blocks ?? []) if (block.enabled) sensitive.push(block.content);
   for (const row of preview.messages) {
-    if (row.role === 'system' && row.source !== 'history') sensitive.push(row.content);
+    if (row.role === 'system' && row.source !== 'history' && row.source !== 'director_note') sensitive.push(row.content);
   }
   for (const other of otherCharacters) sensitive.push(other.description, other.personality);
   const publicTexts = [character, ...otherCharacters].flatMap((item) => [item.name, item.first_mes, ...item.alternate_greetings]);

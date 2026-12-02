@@ -160,3 +160,4 @@ export async function generateImage(fetcher: Fetch, provider: ImageProvider, tex
   if (provider.api_key.length >= 8 && bytes.includes(Buffer.from(provider.api_key))) throw new Error('Image response rejected');
   return { bytes, ext: detectImage(bytes) };
 }
+export { rewriteImagePrompt } from './prompt-refine.js';

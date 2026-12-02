@@ -1,3 +1,4 @@
+import { PromptPolishBar, usePromptVersions } from './PromptPolishBar';
 import { activeImageJob, latestJob, useImageJobs } from '../../stores/image-jobs.store';
 import type {
   AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, ImagePromptDialect, LorebookWithEntries, WorldArtTarget,
@@ -55,8 +56,8 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const [expression, setExpression] = useState(restored?.expression_name ?? '');
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [negativePrompt, setNegativePrompt] = useState('');
+  const versions = usePromptVersions();
+  const {prompt, setPrompt, negativePrompt, setNegativePrompt} = versions;
   const [dialect, setDialect] = useState<ImagePromptDialect>();
   const [fallback, setFallback] = useState(false);
   const [preview, setPreview] = useState('');
@@ -111,15 +112,15 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   ] as const;
   const selectedRatios = context.mode === 'creator' ? context.session.kind === 'character' ? ratios.slice(0, 2) : ratios.slice(2) : ratios;
   const changedTarget = (value: typeof target) => {
-    setTarget(value); setRatio(framing(value)); setPrompt(''); setNegativePrompt(''); setDialect(undefined); setPreview(''); setFallback(false); setAsAvatar(false);
+    setTarget(value); setRatio(framing(value)); versions.reset(); setDialect(undefined); setPreview(''); setFallback(false); setAsAvatar(false);
     setGeneratedAnchor(''); setAnchorSaved(false);
   };
   const [asAvatar, setAsAvatar] = useState(false);
   const selectedProvider = provider ? providers?.find(({ id }) => id === provider) : providers?.find(({ is_default }) => is_default) ?? providers?.[0];
   const showNegative = Boolean(dialect === 'booru_tags' || selectedProvider?.type === 'comfyui' || negativePrompt.trim());
 
-  async function request(kind: 'prompt' | 'image') {
-    if (active.current || anchorAction.busy || !valid) return;
+  async function request(kind: 'prompt' | 'image', fromScratch = false) {
+    if (active.current || running || anchorAction.busy || !valid) return;
     const controller = new AbortController();
     active.current = controller;
     setSubmitting(kind);
@@ -127,16 +128,19 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
     const world = { target: target as WorldArtTarget, entry_id: target === 'entry' ? entry : undefined, title: title.trim() || undefined };
     const character = { target: target as CharacterArtTarget, expression_name: target === 'expression' ? expression.trim() : undefined };
     try {
-      const brief = { style, extra_notes: notes, image_provider_id: provider || undefined };
+      const brief = { style, extra_notes: notes, image_provider_id: provider || undefined, aspect_ratio: ratio,
+        current_prompt: fromScratch ? undefined : prompt.trim() || undefined,
+        current_negative_prompt: fromScratch ? undefined : negativePrompt.trim() || undefined,
+        refine_instruction: fromScratch ? undefined : versions.instruction.trim() || undefined };
       const describe = () => context.mode === 'character' ? charactersApi.artPrompt(context.id, { ...character, ...brief }, signal)
         : context.mode === 'world' ? lorebooksApi.artPrompt(context.id, { ...world, ...brief }, signal)
           : aiCreatorApi.artPrompt(context.session.id, brief, signal);
       const prepared = kind === 'prompt' ? await describe() : undefined;
       if (prepared) {
-        setPrompt(prepared.prompt);
+        if (signal.aborted) return;
+        versions.accept({ prompt: prepared.prompt, negativePrompt: prepared.negative_prompt ?? '' }, fromScratch, prepared.change_note);
         setFallback(prepared.fallback);
         if (prepared.dialect) setDialect(prepared.dialect);
-        if (prepared.negative_prompt !== undefined) setNegativePrompt(prepared.negative_prompt);
         if (context.mode === 'character' && 'extracted_anchor' in prepared && typeof prepared.extracted_anchor === 'string' && prepared.extracted_anchor) {
           setGeneratedAnchor(prepared.extracted_anchor);
           setAnchorSaved(false);
@@ -201,8 +205,10 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
             {context.mode === 'character' && target !== 'avatar' && <Switch label="同时设为头像" checked={asAvatar} onChange={setAsAvatar} disabled={Boolean(status)} />}
             <Field label="补充描写">{(id) => <Textarea id={id} rows={2} value={notes} maxLength={1000} disabled={Boolean(status)}
               onChange={(event) => setNotes(event.target.value)} />}</Field>
-            <Field label="英文生图提示词" hint="留空或点击「AI 润色提示词」自动按模型方言与角色设定编排">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
+            <Field label="英文生图提示词" hint="默认由 AI 根据角色或世界设定生成，可在下方输入想法改写。">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
               onChange={(event) => setPrompt(event.target.value)} />}</Field>
+            <PromptPolishBar versions={versions} busy={submitting === 'prompt'} disabled={!valid || status === 'image' || anchorAction.busy}
+              onRun={fromScratch => void request('prompt', fromScratch)} onCancel={()=>active.current?.abort()} />
             {showNegative && <Field label="负向提示词">{(id) => <Textarea id={id} rows={2} value={negativePrompt} maxLength={2000} disabled={Boolean(status)}
               onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
             <div className="toolbar">

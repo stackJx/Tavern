@@ -1,3 +1,4 @@
+import { parseSceneCueMeta } from '@tavern/shared';
 import type { ChatDetail, Message } from '@tavern/shared';
 import { stateEnabled } from '@tavern/shared/state-utils';
 import { ChevronLeft, ChevronRight, EyeOff, FileText, RefreshCw, Square, Theater, Volume2 } from 'lucide-react';
@@ -38,9 +39,11 @@ function SpeechButton({ chat, message }: { chat: ChatDetail; message: Message })
   })}>{status && status !== 'ready' ? <Square /> : <Volume2 />}</Button></Tooltip>;
 }
 
+const sceneAt = (message: Message) => message.role === 'system' ? parseSceneCueMeta(message.metadata) : undefined;
+
 function speakerName(chat: ChatDetail, message: Message) {
   if (message.role === 'user') return chat.persona?.name ?? 'User';
-  if (message.role === 'system') return '系统';
+  if (message.role === 'system') return parseSceneCueMeta(message.metadata)?.label ?? '系统';
   return activeSpeaker(chat, message)?.name ?? (typeof message.metadata.speaker === 'string' ? message.metadata.speaker : chat.character.name);
 }
 
@@ -61,6 +64,13 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   const currentIndex = target ? messages.findIndex(({ id }) => id === target) : -1;
   const index = currentIndex >= 0 ? currentIndex : messages.length - 1;
   const current = messages[index];
+  const currentCue = current ? sceneAt(current) : undefined;
+  const activeSceneCue = useMemo(() => {
+    for (let i = index; i >= 0; i--) {
+      const cue = sceneAt(messages[i]);
+      if (cue) return cue;
+    }
+  }, [index, messages]);
   const speaker = current?.role === 'assistant' ? activeSpeaker(chat, current) ?? chat.character : chat.character;
   const latestArt = useMemo(() => {
     for (let i = index; i >= 0; i--) {
@@ -153,16 +163,18 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
       {gallery && <button type="button" className="vn-gallery-restore" ref={restoreInterface} onClick={() => setGallery(false)}>
         <span>点击任意处或按 H 恢复对话</span>
       </button>}
-      <div className="vn-dialogue" hidden={gallery}>
+      <div className={'vn-dialogue' + (currentCue ? ' is-scene-cue' : '')} hidden={gallery}>
         <div className="vn-dialogue-head">
           <strong className="vn-speaker">{current ? speakerName(chat, current) : chat.title}</strong>
           <div className="vn-dialogue-meta">
+            {activeSceneCue && !currentCue && <Badge className="vn-scene-badge">✦ {activeSceneCue.summary}</Badge>}
             {current?.metadata?.trimmed === true && <Badge title="已回溯至最后一个完整句末标点">已修剪尾句</Badge>}
             {current && <span className="mono muted text-xs">{index + 1} / {messages.length}</span>}
           </div>
         </div>
         <div className={'vn-words' + (pagingActive && !isLastBeat ? ' is-advancing' : '')} ref={dialogue} onClick={handleDialogueClick}>
-          {current && visibleText ? <Dialogue text={visibleText} />
+          {currentCue ? <p className="vn-cue-text">✦ {currentCue.summary}</p>
+            : current && visibleText ? <Dialogue text={visibleText} />
             : streaming && generation ? <GenerationStatus generation={generation} /> : <p className="muted">输入一句话开启剧情。</p>}
         </div>
         {canPage && (

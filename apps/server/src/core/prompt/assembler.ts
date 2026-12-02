@@ -24,6 +24,7 @@ interface AssemblyInput {
   lorebooks: readonly LorebookWithEntries[];
   pacingDirective?: string;
   directorNote?: string;
+  extraLoreText?: string;
   counter?: TokenCounter;
   modelInfo?: ProviderModelInfo;
   now?: Date;
@@ -47,7 +48,7 @@ export function assemblePrompt(input: AssemblyInput): PromptPreview {
   const history = input.group ? rawHistory.map((message, index) => labelGroupHistory(message,
     input.group?.speakerNames[compactedMessagesCount + index])) : rawHistory;
   const ctx: MacroContext = { character, persona, history, now: input.now ?? new Date(), random: input.random };
-  const loreTrace = matchLorebooks(lorebooks, history, counter);
+  const loreTrace = matchLorebooks(lorebooks, input.extraLoreText?.trim() ? [...history, input.extraLoreText] : history, counter);
   const sampler = preset.sampler_params;
   const modelWindow = sampler.auto_context_window !== false ? input.modelInfo?.context_window : undefined;
   const contextWindow = modelWindow ?? sampler.context_window;

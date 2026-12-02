@@ -23,7 +23,7 @@ export const charactersApi = {
     }) : ''), 'DELETE'),
   batchDelete: (input: BatchDeleteCharactersInput) => json<BatchDeleteResult>('/characters/batch-delete', 'POST', input),
   artPrompt: (id: string, input: CharacterArtPromptInput, signal?: AbortSignal) =>
-    json<{ prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string; extracted_anchor?: string }>(
+    json<{ prompt: string; change_note?: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string; extracted_anchor?: string }>(
       path(id) + '/art/prompt', 'POST', input, signal),
   generateArt: (id: string, input: CharacterArtGenerateInput, signal?: AbortSignal) =>
     json<{

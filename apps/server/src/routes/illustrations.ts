@@ -168,6 +168,7 @@ export function createChatIllustrationService(
         aspectRatio: args.aspectRatio ?? '16:9',
         userNotes: args.userNotes,
         basePrompt: args.basePrompt,
+        baseNegativePrompt: args.baseNegativePrompt,
         refineInstruction: args.refineInstruction,
         signal: request,
       });
@@ -183,6 +184,7 @@ export function createChatIllustrationService(
       return {
         prompt: redact(image, promptResult.prompt),
         ...(promptResult.negativePrompt ? { negativePrompt: redact(image, promptResult.negativePrompt) } : {}),
+        changeNote: promptResult.changeNote ? redact(image, promptResult.changeNote) : undefined,
         dialect: promptResult.dialect,
         style,
         swipeIndex: args.swipeIndex ?? message.active_swipe_index,
@@ -214,6 +216,7 @@ export function createChatIllustrationService(
           context: imageUpstreamContext(error, provider),
         });
       }
+      if (error instanceof ApiError) throw error;
       throw new ApiError(502, 'IMAGE_PROMPT_FAILED', 'The chat model could not prepare the image prompt');
     }
   }

@@ -1,3 +1,4 @@
+import { parseSceneCueMeta } from '@tavern/shared';
 import { enrichModel, playerCharacterSchema, playerModelOptionSchema } from '@tavern/shared';
 import type { Character, Chat, ChatDetail, Message, PlayerModelOption, ProviderConfig, SwipeMetaItem } from '@tavern/shared';
 import { swipeMetaSchema } from '@tavern/shared';
@@ -54,6 +55,7 @@ export function requirePlayerModel(repos: Repositories, providerId?: string | nu
 
 export function sanitizeMessageForPlayer(message: Message, hideReasoning: boolean): Message {
   const { metadata } = message;
+  const sceneCue = message.role === 'system' && parseSceneCueMeta(metadata);
   const allowed = (source: unknown): SwipeMetaItem => {
     const parsed = swipeMetaSchema.safeParse(source);
     if (!parsed.success) return {};
@@ -72,7 +74,7 @@ export function sanitizeMessageForPlayer(message: Message, hideReasoning: boolea
     content: message.content, swipes: message.swipes, active_swipe_index: message.active_swipe_index,
     token_count: message.token_count, speaker_character_id: message.speaker_character_id, branch: message.branch,
     created_at: message.created_at, updated_at: message.updated_at,
-    metadata: { ...allowed(metadata), ...(map && { swipeMeta: map }),
+    metadata: { ...allowed(metadata), ...(sceneCue && { sceneCue }), ...(map && { swipeMeta: map }),
       ...(typeof metadata.greetingIndex === 'number' && { greetingIndex: metadata.greetingIndex }),
       ...(typeof metadata.speaker === 'string' && { speaker: metadata.speaker }) },
   };
