@@ -110,7 +110,11 @@ test('character art falls back without an LLM, saves avatars, portraits and emot
   expect(existsSync(join(assetRoot(), expression.asset.asset_path))).toBe(false);
   expect((await req('/assets/' + portrait.asset.asset_path)).status).toBe(200);
   await json('/providers', 'POST', { name: 'Text mock', type: 'openai_compatible', base_url: 'https://text.test', default_model: 'fixture' });
-  expect(await json(path + '/art/prompt', 'POST', { target: 'portrait' })).toEqual({ fallback: false, prompt: refined + ' [redacted]' });
+  expect(await json(path + '/art/prompt', 'POST', { target: 'portrait' })).toMatchObject({
+    fallback: false,
+    prompt: refined + ' [redacted]',
+    dialect: 'natural',
+  });
   expect(JSON.stringify(calls)).not.toContain('private system content');
   expect(JSON.stringify(calls)).not.toContain(key);
 });

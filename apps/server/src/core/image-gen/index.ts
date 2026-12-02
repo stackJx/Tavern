@@ -6,11 +6,9 @@ import { validatePng } from '../card-parser/png-chunks.js';
 import { asList, asRecord, endpoint, fetchUpstream, providerHeaders, redactUpstreamText } from '../providers/adapter.js';
 import type { Fetch } from '../providers/adapter.js';
 import { boundedResponse, downloadImage, maxImageBytes } from './download.js';
+import { defaultNegativePrompt } from './styles.js';
 
-export const imageStyles: Readonly<Record<string, string>> = {
-  anime: 'anime visual novel illustration, detailed expressive faces', cinematic: 'cinematic composition, film lighting',
-  watercolor: 'hand-painted watercolor, soft granular washes', noir: 'noir atmosphere, low-key lighting and neon highlights',
-};
+export { STYLE_PROFILES, defaultNegativePrompt, imageStyles, resolvePromptDialect, stylePromptFor } from './styles.js';
 const sizes = { '16:9': [1024, 576], '3:4': [768, 1024], '1:1': [1024, 1024] } as const;
 
 export function publicImageProvider(provider: ImageProvider): PublicImageProvider {
@@ -91,11 +89,12 @@ export async function discoverImageModels(fetcher: Fetch,
   return [...models.values()].sort((a, b) => Number(b.isImage) - Number(a.isImage));
 }
 
-async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string, width: number, height: number, headers: Headers, signal: AbortSignal) {
+async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string, width: number, height: number,
+  headers: Headers, signal: AbortSignal, negativePrompt?: string) {
   const workflow = {
     '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: provider.default_model } },
     '2': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['1', 1] } },
-    '3': { class_type: 'CLIPTextEncode', inputs: { text: 'text, watermarks, low resolution', clip: ['1', 1] } },
+    '3': { class_type: 'CLIPTextEncode', inputs: { text: negativePrompt?.trim() || defaultNegativePrompt('booru_tags'), clip: ['1', 1] } },
     '4': { class_type: 'EmptyLatentImage', inputs: { width, height, batch_size: 1 } },
     '5': { class_type: 'KSampler', inputs: {
       model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0],
@@ -126,7 +125,7 @@ async function runComfy(fetcher: Fetch, provider: ImageProvider, prompt: string,
 }
 
 export async function generateImage(fetcher: Fetch, provider: ImageProvider, text: string,
-  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal) {
+  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal, negativePrompt?: string) {
   const gemini = provider.type === 'gemini';
   const model = provider.default_model.replace(/^models\//, '');
   const headers = imageHeaders(provider);
@@ -134,7 +133,7 @@ export async function generateImage(fetcher: Fetch, provider: ImageProvider, tex
   const [width, height] = sizes[aspectRatio];
   let bytes: Buffer;
   if (provider.type === 'comfyui') {
-    bytes = await runComfy(fetcher, provider, text, width, height, headers, signal);
+    bytes = await runComfy(fetcher, provider, text, width, height, headers, signal, negativePrompt);
   } else if (gemini) {
     const imagen = /^imagen[-_]/i.test(model);
     const action = imagen ? 'predict' : 'generateContent';

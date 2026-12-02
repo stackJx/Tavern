@@ -80,3 +80,27 @@ test('uses a manual prompt and refreshes the current chat on success', async () 
   expect(mocks.chat.detail.illustrations).toEqual([{ id: 'art' }]);
   expect(mocks.load).toHaveBeenCalledWith('chat');
 });
+
+test('forwards returned negativePrompt and supports one-line lightbox refinement', async () => {
+  mocks.prompt.mockResolvedValue({ prompt: 'Refined rainy alley', negativePrompt: 'blurry, text' });
+  mocks.create.mockResolvedValue({ id: 'art-refined' });
+  useIllustrationJobs.getState().startJob({
+    chatId: 'chat',
+    messageId: 'scene',
+    autoPrompt: true,
+    request: { swipeIndex: 1, basePrompt: 'Original alley', refineInstruction: '加雨水反光' },
+  });
+  await vi.waitFor(() => expect(useIllustrationJobs.getState().jobs).toEqual({}));
+  expect(mocks.prompt).toHaveBeenCalledWith(
+    'chat',
+    'scene',
+    { swipeIndex: 1, basePrompt: 'Original alley', refineInstruction: '加雨水反光' },
+    expect.any(AbortSignal),
+  );
+  expect(mocks.create).toHaveBeenCalledWith(
+    'chat',
+    'scene',
+    { swipeIndex: 1, basePrompt: 'Original alley', refineInstruction: '加雨水反光', prompt: 'Refined rainy alley', negativePrompt: 'blurry, text' },
+    expect.any(AbortSignal),
+  );
+});

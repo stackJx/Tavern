@@ -33,6 +33,10 @@ export const publicImageProviderSchema = imageProviderSchema.omit({ api_key: tru
 export const generateIllustrationRequestSchema = z.object({
   swipeIndex: z.int().nonnegative().optional(),
   prompt: z.string().trim().min(1).max(8000).optional(),
+  negativePrompt: z.string().trim().max(2000).optional(),
+  userNotes: z.string().trim().max(1000).optional(),
+  basePrompt: z.string().trim().max(8000).optional(),
+  refineInstruction: z.string().trim().max(500).optional(),
   style: z.string().trim().min(1).max(100).optional(),
   providerId: idSchema.optional(),
   aspectRatio: z.enum(['16:9', '3:4', '1:1']).optional(),

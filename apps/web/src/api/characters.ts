@@ -1,4 +1,4 @@
-import type { BatchDeleteCharactersInput, BatchDeleteResult, Character, CharacterDeleteImpact, CharacterArtGenerateInput, CharacterArtPromptInput, Chat, Lorebook } from '@tavern/shared';
+import type { BatchDeleteCharactersInput, BatchDeleteResult, Character, CharacterDeleteImpact, CharacterArtGenerateInput, CharacterArtPromptInput, Chat, ImagePromptDialect, Lorebook } from '@tavern/shared';
 import { visualAnchorMaxLength } from '@tavern/shared';
 import { playerCard } from './player-display';
 import { apiPath, json, segment, upload } from './client';
@@ -23,10 +23,17 @@ export const charactersApi = {
     }) : ''), 'DELETE'),
   batchDelete: (input: BatchDeleteCharactersInput) => json<BatchDeleteResult>('/characters/batch-delete', 'POST', input),
   artPrompt: (id: string, input: CharacterArtPromptInput, signal?: AbortSignal) =>
-    json<{ prompt: string; fallback: boolean }>(path(id) + '/art/prompt', 'POST', input, signal),
+    json<{ prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string; extracted_anchor?: string }>(
+      path(id) + '/art/prompt', 'POST', input, signal),
   generateArt: (id: string, input: CharacterArtGenerateInput, signal?: AbortSignal) =>
-    json<{ character: CharacterDetail; asset: { uri: string; asset_path: string; prompt: string }; fallback: boolean }>(
-      path(id) + '/art/generate', 'POST', input, signal),
+    json<{
+      character: CharacterDetail;
+      asset: { uri: string; asset_path: string; prompt: string };
+      fallback: boolean;
+      dialect?: ImagePromptDialect;
+      negative_prompt?: string;
+      extracted_anchor?: string;
+    }>(path(id) + '/art/generate', 'POST', input, signal),
   avatarFromAsset: (id: string, uri: string) => json<CharacterDetail>(path(id) + '/avatar-from-asset', 'POST', { uri }),
   deleteAsset: (id: string, uri: string) => json<CharacterDetail>(path(id) + '/assets', 'DELETE', { uri }),
   import: (file: File) => upload<CharacterDetail>('/characters/import', file),

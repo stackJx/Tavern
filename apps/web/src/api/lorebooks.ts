@@ -1,4 +1,4 @@
-import type { AiLoreEntry, BatchDeleteResult, LorebookDeleteImpact, WorldArtGenerateInput, WorldArtPromptInput, WorldArtDeleteInput, Lorebook, LorebookWithEntries, LoreEntry, LoreTrace } from '@tavern/shared';
+import type { AiLoreEntry, BatchDeleteResult, ImagePromptDialect, LorebookDeleteImpact, WorldArtGenerateInput, WorldArtPromptInput, WorldArtDeleteInput, Lorebook, LorebookWithEntries, LoreEntry, LoreTrace } from '@tavern/shared';
 import { apiPath, json, segment, upload } from './client';
 
 export type LorebookListItem = Lorebook & { entry_count: number; is_embedded: boolean };
@@ -14,9 +14,10 @@ export const lorebooksApi = {
   batchDeleteEntries: (id: string, ids: string[]) => json<BatchDeleteResult>(path(id) + '/entries/batch-delete', 'POST', { ids }),
   remove: (id: string) => json(path(id), 'DELETE'),
   artPrompt: (id: string, input: WorldArtPromptInput, signal?: AbortSignal) =>
-    json<{ prompt: string; fallback: boolean }>(path(id) + '/art/prompt', 'POST', input, signal),
+    json<{ prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string }>(
+      path(id) + '/art/prompt', 'POST', input, signal),
   generateArt: (id: string, input: WorldArtGenerateInput, signal?: AbortSignal) =>
-    json<{ lorebook: LorebookWithEntries; asset_path: string; prompt: string; fallback: boolean }>(
+    json<{ lorebook: LorebookWithEntries; asset_path: string; prompt: string; fallback: boolean; dialect?: ImagePromptDialect; negative_prompt?: string }>(
       path(id) + '/art/generate', 'POST', input, signal),
   uploadArt: (id: string, data: FormData) => json<{ lorebook: LorebookWithEntries; asset_path: string }>(path(id) + '/art/upload', 'POST', data),
   deleteArt: (id: string, input: WorldArtDeleteInput) => json<LorebookWithEntries>(path(id) + '/art', 'DELETE', input),

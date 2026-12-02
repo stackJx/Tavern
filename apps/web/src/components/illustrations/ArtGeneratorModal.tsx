@@ -1,7 +1,7 @@
 import type {
-  AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, LorebookWithEntries, WorldArtTarget,
+  AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, ImagePromptDialect, LorebookWithEntries, WorldArtTarget,
 } from '@tavern/shared';
-import { characterExpressionPresets, visualAnchorMaxLength } from '@tavern/shared';
+import { ART_STYLE_OPTIONS, characterExpressionPresets, visualAnchorMaxLength } from '@tavern/shared';
 import { ImagePlus, Sparkles, Square } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { aiCreatorApi } from '../../api/ai-creator';
@@ -23,10 +23,6 @@ type ArtContext =
     onGenerated?: (book: LorebookWithEntries) => void | Promise<void> }
   | { mode: 'creator'; session: AiCreatorSession; onGenerated: (session: AiCreatorSession) => void | Promise<void> };
 
-const drawingStyles: { value: ArtStyle; label: string }[] = [
-  { value: 'anime', label: '二次元立绘' }, { value: 'cinematic', label: '电影质感' },
-  { value: 'watercolor', label: '水彩手绘' }, { value: 'noir', label: '暗调霓虹' },
-];
 const ratios = ['1:1', '3:4', '16:9'] as const;
 const saveBehavior: Record<CharacterArtTarget | WorldArtTarget, string> = {
   avatar: '覆盖当前头像', cover: '覆盖当前封面', entry: '覆盖当前词条插画',
@@ -49,6 +45,8 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [negativePrompt, setNegativePrompt] = useState('');
+  const [dialect, setDialect] = useState<ImagePromptDialect>();
   const [fallback, setFallback] = useState(false);
   const [preview, setPreview] = useState('');
   const [generatedAnchor, setGeneratedAnchor] = useState('');
@@ -70,10 +68,12 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   ] as const;
   const selectedRatios = context.mode === 'creator' ? context.session.kind === 'character' ? ratios.slice(0, 2) : ratios.slice(2) : ratios;
   const changedTarget = (value: typeof target) => {
-    setTarget(value); setRatio(framing(value)); setPrompt(''); setPreview(''); setFallback(false); setAsAvatar(false);
+    setTarget(value); setRatio(framing(value)); setPrompt(''); setNegativePrompt(''); setDialect(undefined); setPreview(''); setFallback(false); setAsAvatar(false);
     setGeneratedAnchor(''); setAnchorSaved(false);
   };
   const [asAvatar, setAsAvatar] = useState(false);
+  const selectedProvider = provider ? providers?.find(({ id }) => id === provider) : providers?.find(({ is_default }) => is_default) ?? providers?.[0];
+  const showNegative = Boolean(dialect === 'booru_tags' || selectedProvider?.type === 'comfyui' || negativePrompt.trim());
 
   async function request(kind: 'prompt' | 'image') {
     if (active.current || anchorAction.busy || !valid) return;
@@ -85,22 +85,42 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
     const world = { target: target as WorldArtTarget, entry_id: target === 'entry' ? entry : undefined, title: title.trim() || undefined };
     const character = { target: target as CharacterArtTarget, expression_name: target === 'expression' ? expression.trim() : undefined };
     try {
-      const brief = { style, extra_notes: notes };
+      const brief = { style, extra_notes: notes, image_provider_id: provider || undefined };
       const describe = () => context.mode === 'character' ? charactersApi.artPrompt(context.id, { ...character, ...brief }, signal)
         : context.mode === 'world' ? lorebooksApi.artPrompt(context.id, { ...world, ...brief }, signal)
           : aiCreatorApi.artPrompt(context.session.id, brief, signal);
       const prepared = kind === 'prompt' || (!prompt.trim() && notes.trim()) ? await describe() : undefined;
-      if (prepared) { setPrompt(prepared.prompt); setFallback(prepared.fallback); }
+      if (prepared) {
+        setPrompt(prepared.prompt);
+        setFallback(prepared.fallback);
+        if (prepared.dialect) setDialect(prepared.dialect);
+        if (prepared.negative_prompt !== undefined) setNegativePrompt(prepared.negative_prompt);
+        if (context.mode === 'character' && 'extracted_anchor' in prepared && typeof prepared.extracted_anchor === 'string' && prepared.extracted_anchor) {
+          setGeneratedAnchor(prepared.extracted_anchor);
+          setAnchorSaved(false);
+        }
+      }
       if (kind === 'prompt') return;
-      const generate = { style, aspect_ratio: ratio, provider_id: provider || undefined,
-        prompt: prepared?.prompt || prompt.trim() || undefined };
+      const generate = {
+        style,
+        aspect_ratio: ratio,
+        provider_id: provider || undefined,
+        extra_notes: notes.trim() || undefined,
+        prompt: prepared?.prompt || prompt.trim() || undefined,
+        negative_prompt: (prepared?.negative_prompt ?? negativePrompt.trim()) || undefined,
+      };
       const usedFallback = prepared?.fallback ?? fallback;
       if (context.mode === 'character') {
         const result = await charactersApi.generateArt(context.id, { ...generate, ...character, set_as_avatar: asAvatar }, signal);
         setPreview(result.asset.asset_path);
         setPrompt(result.asset.prompt);
-        setGeneratedAnchor(target === 'avatar' || target === 'portrait'
-          ? result.asset.prompt.trim().slice(0, visualAnchorMaxLength) : '');
+        if (result.dialect) setDialect(result.dialect);
+        if (result.negative_prompt !== undefined) setNegativePrompt(result.negative_prompt);
+        if (target === 'avatar' || target === 'portrait') {
+          setGeneratedAnchor((prev) => result.extracted_anchor || prev || result.asset.prompt.trim().slice(0, visualAnchorMaxLength));
+        } else {
+          setGeneratedAnchor('');
+        }
         setAnchorSaved(false);
         setFallback(result.fallback || usedFallback);
         await context.onGenerated?.(result.character);
@@ -109,6 +129,8 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
         const result = await lorebooksApi.generateArt(context.id, { ...generate, ...world }, signal);
         setPreview(result.asset_path);
         setPrompt(result.prompt);
+        if (result.dialect) setDialect(result.dialect);
+        if (result.negative_prompt !== undefined) setNegativePrompt(result.negative_prompt);
         setFallback(result.fallback || usedFallback);
         await context.onGenerated?.(result.lorebook);
         await refresh('lorebooks', 'chats');
@@ -154,19 +176,24 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
                 <Button key={value} size="sm" disabled={Boolean(status)} aria-pressed={expression === value} onClick={() => setExpression(value)}>{value}</Button>)}</div>
             </>}
             <div className="field-grid">
-              <Field label="画风">{(id) => <Select id={id} label="画风" value={style} options={drawingStyles} onChange={setStyle} disabled={Boolean(status)} />}</Field>
+              <Field label="画风">{(id) => <Select id={id} label="画风" value={style} options={[...ART_STYLE_OPTIONS]} onChange={setStyle} disabled={Boolean(status)} />}</Field>
               <Field label="画幅">{(id) => <Select id={id} label="画幅" value={ratio} options={selectedRatios.map((value) => ({ value, label: value }))}
                 onChange={setRatio} disabled={Boolean(status)} />}</Field>
             </div>
             <Field label="生图服务商">{(id) => <Select id={id} label="生图服务商" value={provider}
               options={[{ value: '', label: '使用默认生图服务' }, ...providers.map(({ id, name }) => ({ value: id, label: name }))]}
-              onChange={setProvider} disabled={Boolean(status)} />}</Field>
+              onChange={(value) => { setProvider(value); setDialect(undefined); }} disabled={Boolean(status)} />}</Field>
             {context.mode === 'character' && target !== 'avatar' && <Switch label="同时设为头像" checked={asAvatar} onChange={setAsAvatar} disabled={Boolean(status)} />}
             <Field label="补充描写">{(id) => <Textarea id={id} rows={2} value={notes} maxLength={1000} disabled={Boolean(status)}
               onChange={(event) => setNotes(event.target.value)} />}</Field>
-            <Field label="英文生图提示词">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
+            <Field label="英文生图提示词" hint="留空或点击「AI 润色提示词」自动按模型方言与角色设定编排">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
               onChange={(event) => setPrompt(event.target.value)} />}</Field>
-            {fallback && <Badge variant="info">使用模板提示词</Badge>}
+            {showNegative && <Field label="负向提示词">{(id) => <Textarea id={id} rows={2} value={negativePrompt} maxLength={2000} disabled={Boolean(status)}
+              onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
+            <div className="toolbar">
+              {dialect === 'booru_tags' && <Badge variant="info">Tag 模式</Badge>}
+              {fallback && <Badge variant="info">使用模板提示词</Badge>}
+            </div>
           </div>
           <div className="stack">
             <div className="art-preview">

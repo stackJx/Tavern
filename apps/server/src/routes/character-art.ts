@@ -60,7 +60,13 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
       const card = get(id);
       const { target, style, aspect_ratio, set_as_avatar } = input;
       const image = await renderArt(repos, fetcher, input, aspect_ratio, c.req.raw.signal,
-        (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, { target, style, expression_name: input.expression_name }),
+        (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, {
+          target,
+          style,
+          expression_name: input.expression_name,
+          extra_notes: input.extra_notes,
+          image_provider_id: input.provider_id,
+        }),
         diagnostics);
       const hasAlpha = target !== 'avatar' && await hasTransparency(image.bytes);
       c.req.raw.signal.throwIfAborted();
@@ -82,7 +88,14 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
         });
       } catch (error) { removeOld(id, asset_path); throw error; }
       removeOld(id, old);
-      return c.json({ character: detail(id), asset: { target, uri, asset_path, name, prompt: image.prompt, style, aspect_ratio }, fallback: image.fallback }, 201);
+      return c.json({
+        character: detail(id),
+        asset: { target, uri, asset_path, name, prompt: image.prompt, style, aspect_ratio },
+        fallback: image.fallback,
+        dialect: image.dialect,
+        ...(image.negative_prompt ? { negative_prompt: image.negative_prompt } : {}),
+        ...(image.extracted_anchor ? { extracted_anchor: image.extracted_anchor } : {}),
+      }, 201);
     })
     .post('/:id/avatar-from-asset', async (c) => {
       const id = c.req.param('id');

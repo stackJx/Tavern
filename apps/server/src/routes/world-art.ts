@@ -74,7 +74,11 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
       const input = parse(worldArtGenerateRequestSchema, await readJson(c));
       const { book } = verify(id, input, true);
       const image = await renderArt(repos, fetcher, input, input.aspect_ratio, c.req.raw.signal,
-        (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, { ...input, provider_id: undefined }),
+        (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, {
+          ...input,
+          image_provider_id: input.provider_id,
+          provider_id: undefined,
+        }),
         diagnostics);
       return c.json(save(id, input, image), 201);
     })

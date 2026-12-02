@@ -646,7 +646,8 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
 }
 @keyframes image-shimmer { from { background-position: 100% 0; } to { background-position: -70% 0; } }
 .illustration-lightbox { width: min(940px, calc(100vw - 24px)); }
-.lightbox-image { display: block; width: 100%; max-height: 66dvh; object-fit: contain; border-radius: 10px; background: var(--bg-canvas); }
+.lightbox-image { display: block; width: 100%; max-height: 56dvh; object-fit: contain; border-radius: 10px; background: var(--bg-canvas); }
+.lightbox-refine { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .ambience-controls { display: flex; align-items: center; max-width: 100%; min-width: 0; gap: 8px; }
 .ambience-controls input { width: min(112px, 42vw); height: 40px; min-width: 40px; accent-color: var(--accent); }
 .vn-workspace { display: flex; flex: 1 1 0; min-height: 0; min-width: 0; flex-direction: column; background: var(--bg-canvas); }

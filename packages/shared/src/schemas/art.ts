@@ -2,7 +2,27 @@ import { z } from 'zod';
 import { idSchema } from './common.js';
 
 export const artAspectRatioSchema = z.enum(['1:1', '3:4', '16:9']);
-export const artStyleSchema = z.enum(['anime', 'cinematic', 'watercolor', 'noir']);
+export const artStyleSchema = z.enum([
+  'anime',
+  'painterly',
+  'cinematic',
+  'watercolor',
+  'ink_wash',
+  'noir',
+  'gothic',
+  'retro_cel',
+]);
+export const imagePromptDialectSchema = z.enum(['natural', 'booru_tags']);
+export const ART_STYLE_OPTIONS = [
+  { value: 'anime', label: '二次元立绘' },
+  { value: 'painterly', label: '半厚涂幻想' },
+  { value: 'cinematic', label: '胶片电影' },
+  { value: 'watercolor', label: '水彩淡彩' },
+  { value: 'ink_wash', label: '国风水墨' },
+  { value: 'noir', label: '暗调霓虹' },
+  { value: 'gothic', label: '古典油画' },
+  { value: 'retro_cel', label: '复古赛璐璐' },
+] as const satisfies readonly { value: z.infer<typeof artStyleSchema>; label: string }[];
 export const characterArtTargetSchema = z.enum(['avatar', 'portrait', 'expression']);
 export const characterExpressionPresets = ['neutral', 'happy', 'sad', 'angry', 'surprised', 'shy', 'smirk', 'thinking'] as const;
 export const worldArtTargetSchema = z.enum(['cover', 'scene', 'entry']);
@@ -12,9 +32,17 @@ const artOptions = {
   provider_id: idSchema.optional(),
 };
 const promptOptions = {
-  ...artOptions, extra_notes: z.string().max(1000).default(''), model_override: z.string().max(200).optional(),
+  ...artOptions,
+  extra_notes: z.string().max(1000).default(''),
+  model_override: z.string().max(200).optional(),
+  image_provider_id: idSchema.optional(),
 };
-const generateOptions = { ...artOptions, prompt: z.string().trim().max(4000).optional() };
+const generateOptions = {
+  ...artOptions,
+  prompt: z.string().trim().max(4000).optional(),
+  extra_notes: z.string().max(1000).optional(),
+  negative_prompt: z.string().trim().max(2000).optional(),
+};
 const characterTarget = {
   target: characterArtTargetSchema, expression_name: z.string().trim().min(1).max(40).optional(),
 };
@@ -57,6 +85,7 @@ export const batchDeleteResultSchema = z.object({
 
 export type ArtAspectRatio = z.infer<typeof artAspectRatioSchema>;
 export type ArtStyle = z.infer<typeof artStyleSchema>;
+export type ImagePromptDialect = z.infer<typeof imagePromptDialectSchema>;
 export type CharacterArtTarget = z.infer<typeof characterArtTargetSchema>;
 export type WorldArtTarget = z.infer<typeof worldArtTargetSchema>;
 export type CharacterDeleteImpact = z.infer<typeof characterDeleteImpactSchema>;

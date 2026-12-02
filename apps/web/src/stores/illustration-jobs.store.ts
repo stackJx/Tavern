@@ -39,12 +39,20 @@ export const useIllustrationJobs = create<{
       const { signal } = controller;
       try {
         let prompt = request.prompt?.trim() || undefined;
+        let negativePrompt = request.negativePrompt?.trim() || undefined;
         if (phase === 'prompt') {
-          ({ prompt } = await imageApi.prompt(chatId, messageId, request, signal));
+          const prepared = await imageApi.prompt(chatId, messageId, request, signal);
+          prompt = prepared.prompt;
+          negativePrompt = prepared.negativePrompt ?? negativePrompt;
           signal.throwIfAborted();
           set(({ jobs }) => ({ jobs: { ...jobs, [key]: { ...job, phase: 'image' } } }));
         }
-        const art = await imageApi.create(chatId, messageId, { ...request, prompt }, signal);
+        const art = await imageApi.create(
+          chatId,
+          messageId,
+          { ...request, prompt, ...(negativePrompt ? { negativePrompt } : {}) },
+          signal,
+        );
         signal.throwIfAborted();
         const view = useUI.getState();
         if (view.view === 'chats' && view.recordId === chatId && useChat.getState().id === chatId) {

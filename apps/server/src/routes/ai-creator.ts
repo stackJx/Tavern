@@ -211,7 +211,7 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       try {
         const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
         const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, c.req.raw.signal]),
-          (signal) => describe(session, { style: input.style }, signal), diagnostics);
+          (signal) => describe(session, { style: input.style, extra_notes: input.extra_notes, image_provider_id: input.provider_id }, signal), diagnostics);
         const draft_art_path = saveCreatorDraftArt(assetRoot, id, image.ext, image.bytes);
         let updated;
         try { updated = requireFound(aiCreator.update(id, { draft_art_path }), 'Creator session'); }
