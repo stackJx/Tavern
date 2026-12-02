@@ -270,3 +270,18 @@ test('image job records and commands are administrator only', async () => {
     expect((await response.json()).error.code).toBe('FORBIDDEN');
   }
 });
+
+test('charges draft polishing to the player and isolates chat ownership', async () => {
+  const root = await admin();
+  const user = await player(root, 'writer');
+  const other = await player(root, 'reader');
+  const {id} = await chat(user.token);
+  const path = '/chats/'+id+'/polish-draft';
+  const input = {draft:'*我停下* @Zora',style:'dialogue'};
+  expect((await req(path,'POST',input,other.token)).status).toBe(404);
+  stream = () => new Response(reply(JSON.stringify({polished:'*我停下脚步。* @Zora “等等。”'})));
+  const result = await req(path,'POST',input,user.token);
+  expect(result.status).toBe(200);
+  expect((await result.json()).polished).toContain('@Zora');
+  expect((await (await req('/auth/quota','GET',undefined,user.token)).json()).messages_used).toBe(1);
+});

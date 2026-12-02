@@ -1,3 +1,4 @@
+import { buildPolishDraftInstructions } from '../core/ai-assist/polish-draft.js';
 import { DEFAULT_SAMPLER_PARAMS, providerInputSchema } from '@tavern/shared';
 import type { PromptMessage, ProviderConfig, ProviderType } from '@tavern/shared';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -187,6 +188,35 @@ describe('Provider and chat APIs', () => {
     expect(JSON.stringify(createRepositories(db).chats.listActivePath(id))).not.toContain(note);
     await collect(id, { mode: 'send', content: 'I look inside.' });
     expect(JSON.stringify(batches[1])).not.toContain(note);
+  });
+
+  test.each(['natural','concise','detailed','dialogue'] as const)('constrains %s polishing to the player’s turn', style => {
+    const instructions = buildPolishDraftInstructions(style);
+    for (const rule of ['ONLY the user', "partner's reaction, dialogue", 'narrative person', '@name', 'Do not invent outcomes']) {
+      expect(instructions).toContain(rule);
+    }
+  });
+
+  test('validates draft and provider and includes only public context', async () => {
+    const { id, character_id } = await addChat();
+    const endpoint = '/chats/' + id + '/polish-draft';
+    expect((await request(endpoint,'POST',{draft:' '})).status).toBe(400);
+    expect((await request(endpoint,'POST',{draft:'*试探*'})).status).toBe(409);
+    await addProvider();
+    const repos = createRepositories(db);
+    repos.characters.update(character_id,{system_prompt:'hidden-system',description:'hidden-description',post_history_instructions:'hidden-phi'});
+    repos.chats.addMessage(id,'assistant','公开的问候 <tavern_state>hidden-state</tavern_state>');
+    upstream = async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const data = JSON.parse(body.messages[1].content);
+      expect(Object.keys(data).sort()).toEqual(['dialogue','draft','partner','persona','style']);
+      expect(data).toMatchObject({persona:{name:'User'},partner:repos.characters.get(character_id)!.name,style:'natural',draft:'*试探* @邵迟 [redacted]'});
+      expect(JSON.stringify(data)).toContain('公开的问候');
+      expect(JSON.stringify(data)).not.toMatch(/hidden-|header-secret/);
+      return streamResponse(sse(openAiChunk({content:JSON.stringify({polished:'*抬手* @邵迟 header-secret'})}))+sse('[DONE]'));
+    };
+    const response = await request(endpoint,'POST',{draft:'*试探* @邵迟 header-secret'});
+    expect(await response.json()).toEqual({polished:'*抬手* @邵迟 [redacted]'});
   });
 
   test('generates reply suggestions from at most four cleaned public dialogue messages', async () => {

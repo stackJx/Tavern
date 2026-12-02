@@ -982,3 +982,7 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
 
 .image-job-center { z-index: 100; width: min(360px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow-y: auto; background: var(--bg-surface); }
 .image-job-center ul { list-style: none; padding: 0; margin: 0; }
+
+.composer-polish { flex-wrap: wrap; gap: 4px 8px; padding: 4px 0; font-size: .8rem; }
+.composer-polish [role="status"] { color: var(--text-secondary); }
+.composer-polish select { max-width: 100%; color: inherit; background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: 6px; padding: 3px 5px; }

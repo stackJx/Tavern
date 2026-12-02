@@ -110,7 +110,7 @@ export function sanitizeDetailForPlayer(chat: ChatDetail, hide: (message: Messag
 export function playerRouteAllowed(path: string, method: string) {
   if (method === 'POST' && path === '/api/diagnostics/ingest') return true;
   if (method === 'POST' && path === '/api/chats/batch-delete') return true;
-  if (method === 'POST' && /^\/api\/chats\/[^/]+\/suggestions$/.test(path)) return true;
+  if (method === 'POST' && /^\/api\/chats\/[^/]+\/(?:suggestions|polish-draft)$/.test(path)) return true;
   if (method === 'GET' && /^\/api\/(?:models\/available|characters(?:\/[^/]+)?|presets)$/.test(path)) return true;
   if (/^\/api\/personas(?:\/[^/]+(?:\/avatar)?)?$/.test(path)) return true;
   if (['GET', 'HEAD'].includes(method) && /^\/api\/assets\/(?:personas\/[^/]+\/.+|illustrations\/[^/]+\/[^/]+|[^/]+\/.+)$/.test(path)

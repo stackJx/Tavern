@@ -1,6 +1,6 @@
-import { AtSign, ChevronDown, Clapperboard, Lightbulb, Send, Square, WandSparkles, X } from 'lucide-react';
-import { pacingConfigSchema } from '@tavern/shared';
-import type { ChatDetail, PacingMode, ReplyLength } from '@tavern/shared';
+import { AtSign, ChevronDown, Clapperboard, Lightbulb, Send, Square, WandSparkles, Sparkles, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { DRAFT_POLISH_STYLE_OPTIONS, pacingConfigSchema } from '@tavern/shared';
+import type { ChatDetail, DraftPolishStyle, PacingMode, ReplyLength } from '@tavern/shared';
 import { Popover } from 'radix-ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { chatsApi } from '../../api/chats';
@@ -29,11 +29,21 @@ function ComposerChoices<T extends string>({ label, options, value, disabled, ch
 }
 
 export function Composer({ chat }: { chat: ChatDetail }) {
+  return <ChatComposer key={chat.id} chat={chat} />;
+}
+
+function ChatComposer({ chat }: { chat: ChatDetail }) {
   const { drafts, setDraft, generation, generate, stop, patch } = useChat();
   const player = usePlayer();
   const { sendShortcut } = useUI();
   const pacingAction = useAction();
   const suggestionAction = useAction();
+  const polishAction = useAction();
+  const polishAbort = useRef<AbortController>(undefined);
+  const [polishStyle, setPolishStyle] = useState<DraftPolishStyle>('natural');
+  const [originalDraft, setOriginalDraft] = useState<string>();
+  const [appliedStyle, setAppliedStyle] = useState<DraftPolishStyle>();
+  useEffect(() => () => polishAbort.current?.abort(), []);
   const pacing = chat.pacing_config ?? defaultPacing;
   const [directorOpen, setDirectorOpen] = useState(false);
   const [directorNote, setDirectorNote] = useState('');
@@ -67,10 +77,45 @@ export function Composer({ chat }: { chat: ChatDetail }) {
       input.current?.setSelectionRange(index, index);
     });
   }
+  function resetPolish() {
+    polishAbort.current?.abort();
+    setOriginalDraft(undefined);
+    setAppliedStyle(undefined);
+  }
+  useEffect(() => { if (!draft.trim()) resetPolish(); }, [draft]);
+  function focusEnd() {
+    requestAnimationFrame(() => {
+      const field = input.current;
+      if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
+    });
+  }
+  function requestPolish(style: DraftPolishStyle) {
+    if (!ready || !draft.trim() || polishAbort.current) return;
+    const source = originalDraft ?? draft;
+    setOriginalDraft(source);
+    setPolishStyle(style);
+    const controller = new AbortController();
+    polishAbort.current = controller;
+    void polishAction.run(async () => {
+      try {
+        const result = await chatsApi.polishDraft(chat.id, { draft: source, style }, controller.signal);
+        if (!result || controller.signal.aborted || useChat.getState().drafts[chat.id] !== draft) return;
+        setDraft(chat.id, result.polished);
+        setAppliedStyle(style);
+        focusEnd();
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        polishAbort.current = undefined;
+        useAccount.getState().refreshQuota();
+      }
+    });
+  }
   const send = () => {
     if (canSend && !useChat.getState().generation) {
       setCaret(null);
       suggestAbort.current?.abort();
+      resetPolish();
       void generate(chat.id, { mode: 'send', content: draft, directorNote: !player && directorOpen ? directorNote.trim() || undefined : undefined });
       setDirectorNote('');
       setDirectorOpen(false);
@@ -122,6 +167,17 @@ export function Composer({ chat }: { chat: ChatDetail }) {
           input.current?.focus();
         }}><X /></Button>
       </div>}
+      {originalDraft !== undefined && <div className="composer-polish toolbar" role="group" aria-label="草稿润色">
+        <span role="status">{polishAction.busy ? '正在润色…' : appliedStyle
+          ? '已润色 · ' + DRAFT_POLISH_STYLE_OPTIONS.find(option => option.value === appliedStyle)?.label : '原稿已保留'}</span>
+        <select aria-label="润色风格" value={polishStyle} disabled={!ready || polishAction.busy}
+          onChange={event => requestPolish(event.target.value as DraftPolishStyle)}>
+          {DRAFT_POLISH_STYLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+        <Button size="sm" variant="ghost" disabled={!ready || polishAction.busy} onClick={() => requestPolish(polishStyle)}><RefreshCw />换一版</Button>
+        <Button size="sm" variant="ghost" onClick={() => { setDraft(chat.id, originalDraft); resetPolish(); focusEnd(); }}><RotateCcw />还原原文</Button>
+        <Button size="icon" variant="ghost" aria-label="关闭润色工具条" onClick={resetPolish}><X /></Button>
+      </div>}
       <div className={isGroup ? 'group-input-wrap' : 'contents'}>
         {!!choices.length && <div className="group-mentions" role="listbox" aria-label="选择点名角色" id={listId}>
           {choices.map(({ id, name }, index) => <Button key={id} variant={index === active ? 'secondary' : 'ghost'} role="option"
@@ -131,6 +187,7 @@ export function Composer({ chat }: { chat: ChatDetail }) {
         <Textarea ref={input} className="composer-input" aria-label="输入消息" placeholder={isGroup ? '输入对话内容… 使用 @ 点名角色' : '输入对话内容…'}
           value={draft} aria-autocomplete={isGroup ? 'list' : undefined} aria-controls={choices.length ? listId : undefined}
           aria-activedescendant={choices.length ? listId + '-' + active : undefined} onChange={(event) => {
+            polishAbort.current?.abort();
             setDraft(chat.id, event.target.value);
             if (isGroup) { setCaret(event.target.selectionStart); setCursor(0); }
           }}
@@ -187,6 +244,11 @@ export function Composer({ chat }: { chat: ChatDetail }) {
           {suggestionAction.busy
             ? <Button variant="ghost" size="sm" onClick={() => suggestAbort.current?.abort()}><Square />取消灵感</Button>
             : <Button variant="ghost" size="sm" disabled={!ready} onClick={requestSuggestions}><Lightbulb />灵感</Button>}
+          {polishAction.busy
+            ? <Button variant="ghost" size="sm" onClick={() => polishAbort.current?.abort()}><Square />取消润色</Button>
+            : <span title={draft.trim() ? '根据已输入内容润色扩写发言' : '先输入一些想法再润色'}>
+              <Button variant="ghost" size="sm" disabled={!draft.trim() || !ready} onClick={() => requestPolish(polishStyle)}><Sparkles />润色</Button>
+            </span>}
         </div>
         <div className="composer-right">
           {streaming ? <Button variant="danger" onClick={() => void stop()}><Square />停止生成</Button>

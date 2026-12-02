@@ -176,6 +176,34 @@ export const streamRequestSchema = z.discriminatedUnion('mode', [
 export const replySuggestionsResponseSchema = z.object({
   suggestions: z.array(z.string().trim().min(1).max(200)).max(3),
 });
+
+export const draftPolishStyleSchema = z.enum([
+  'natural',
+  'concise',
+  'detailed',
+  'dialogue',
+]);
+
+export const DRAFT_POLISH_STYLE_OPTIONS = [
+  { value: 'natural', label: '自然沉浸' },
+  { value: 'concise', label: '精炼干练' },
+  { value: 'detailed', label: '细腻文学' },
+  { value: 'dialogue', label: '偏重台词' },
+] as const satisfies readonly { value: z.infer<typeof draftPolishStyleSchema>; label: string }[];
+
+export const polishDraftRequestSchema = z.object({
+  draft: z.string().trim().min(1).max(2000),
+  style: draftPolishStyleSchema.default('natural'),
+});
+
+export const polishDraftResponseSchema = z.object({
+  polished: z.string().trim().min(1).max(4000),
+});
+
+export type DraftPolishStyle = z.infer<typeof draftPolishStyleSchema>;
+export type PolishDraftRequest = z.infer<typeof polishDraftRequestSchema>;
+export type PolishDraftResponse = z.infer<typeof polishDraftResponseSchema>;
+
 export type ReplySuggestionsResponse = z.infer<typeof replySuggestionsResponseSchema>;
 export const usageSchema = z.object({
   promptTokens: z.number().optional(),
