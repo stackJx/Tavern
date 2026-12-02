@@ -222,7 +222,7 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
             <Field label="英文生图提示词" hint="默认由 AI 根据角色或世界设定生成，可在下方输入想法改写。">{(id) => <Textarea id={id} rows={4} value={prompt} maxLength={4000} disabled={Boolean(status)}
               onChange={(event) => setPrompt(event.target.value)} />}</Field>
             <PromptPolishBar versions={versions} busy={submitting === 'prompt'} disabled={!valid || status === 'image' || anchorAction.busy}
-              onRun={fromScratch => void request('prompt', fromScratch)} onCancel={()=>active.current?.abort()} />
+              outputFormat={effectiveFormat} onRun={fromScratch => void request('prompt', fromScratch)} onCancel={()=>active.current?.abort()} />
             {showNegative && <Field label="负向提示词">{(id) => <Textarea id={id} rows={2} value={negativePrompt} maxLength={2000} disabled={Boolean(status)}
               onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
             <div className="toolbar">

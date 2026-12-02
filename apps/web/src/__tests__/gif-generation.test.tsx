@@ -51,9 +51,11 @@ test('ArtGeneratorModal defaults to static and passes optional GIF settings only
   await click('动态 GIF');
   expect(document.querySelector('[aria-label="帧数"]')).toBeDefined();
   expect(document.querySelector('[aria-label="帧间隔"]')).toBeDefined();
+  expect(dom.button('发丝衣袂随风飘动')).toBeDefined();
 
   await click('生成默认提示词');
   expect(promptApi.mock.calls[0][1]).toMatchObject({ output_format: 'gif' });
+  expect(dom.button('AI 转为动图润色')).toBeDefined();
 
   await click('开始生图');
   expect(enqueue.mock.calls[1][0]).toMatchObject({

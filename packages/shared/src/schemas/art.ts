@@ -38,6 +38,14 @@ const artOptions = {
   provider_id: idSchema.optional(),
 };
 export const IMAGE_PROMPT_REFINE_CHIPS = ['拉近特写', '改为全身或远景', '增强电影感与光影对比', '简化背景减少杂物', '转为雨夜冷色调', '暖阳逆光氛围', '表情更柔和自然'] as const;
+export const GIF_MOTION_REFINE_CHIPS = [
+  '眨眼与轻呼吸微动',
+  '发丝衣袂随风飘动',
+  '轻轻抬头回眸再归位',
+  '细雨飘落与微光涟漪',
+  '烛火或霓虹光影摇曳',
+  '花瓣或光点缓缓飘落',
+] as const;
 const promptOptions = {
   current_prompt: z.string().trim().max(4000).optional(),
   current_negative_prompt: z.string().trim().max(2000).optional(),

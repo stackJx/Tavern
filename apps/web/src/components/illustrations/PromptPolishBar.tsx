@@ -1,4 +1,4 @@
-import { IMAGE_PROMPT_REFINE_CHIPS } from '@tavern/shared';
+import { GIF_MOTION_REFINE_CHIPS, IMAGE_PROMPT_REFINE_CHIPS, type ArtOutputFormat } from '@tavern/shared';
 import { RotateCcw, Sparkles, Square } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Button, Input } from '../ui';
@@ -71,21 +71,27 @@ export function PromptPolishBar({
   versions: v,
   busy,
   disabled,
+  outputFormat = 'static',
   onRun,
   onCancel,
 }: {
   versions: ReturnType<typeof usePromptVersions>;
   busy: boolean;
   disabled: boolean;
+  outputFormat?: ArtOutputFormat;
   onRun: (fromScratch?: boolean) => void;
   onCancel: () => void;
 }) {
   const field = useRef<HTMLInputElement>(null);
   const hasPrompt = !!v.prompt.trim();
+  const isGif = outputFormat === 'gif';
+  const chips = isGif ? GIF_MOTION_REFINE_CHIPS : IMAGE_PROMPT_REFINE_CHIPS;
   const label = hasPrompt
     ? v.instruction.trim()
       ? '按想法修改提示词'
-      : 'AI 再润色'
+      : isGif
+        ? 'AI 转为动图润色'
+        : 'AI 再润色'
     : v.instruction.trim()
       ? '按想法生成提示词'
       : '生成默认提示词';
@@ -96,7 +102,13 @@ export function PromptPolishBar({
           ref={field}
           aria-label="修改或润色提示词的想法"
           maxLength={500}
-          placeholder={hasPrompt ? '想怎么改这版提示词？留空可再润色' : '可先填修改想法，或直接生成默认提示词'}
+          placeholder={
+            isGif
+              ? '描述想让画面怎么动（如：发丝随风飘动、眨眼微笑再归位），留空可自动补全循环动作'
+              : hasPrompt
+                ? '想怎么改这版提示词？留空可再润色'
+                : '可先填修改想法，或直接生成默认提示词'
+          }
           value={v.instruction}
           disabled={disabled || busy}
           onChange={(e) => v.setInstruction(e.target.value)}
@@ -121,7 +133,7 @@ export function PromptPolishBar({
         )}
       </div>
       <div className="prompt-polish-chips">
-        {IMAGE_PROMPT_REFINE_CHIPS.map((chip) => (
+        {chips.map((chip) => (
           <Button
             key={chip}
             type="button"

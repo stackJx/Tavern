@@ -122,7 +122,7 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
       {manual && <>
         <Field label="画面描述" hint="留空时使用当前消息正文。">{(id) =>
           <Textarea id={id} rows={5} maxLength={8000} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} />}</Field>
-        {canDescribe && <PromptPolishBar versions={versions} busy={busy} disabled={!providerId} onRun={assist} onCancel={()=>abort.current?.abort()}/>}
+        {canDescribe && <PromptPolishBar versions={versions} busy={busy} disabled={!providerId} outputFormat={effectiveFormat} onRun={assist} onCancel={()=>abort.current?.abort()}/>}
         {showNegative && <Field label="负向提示词">{(id) =>
           <Textarea id={id} rows={2} maxLength={2000} value={negativePrompt} disabled={busy} onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
       </>}

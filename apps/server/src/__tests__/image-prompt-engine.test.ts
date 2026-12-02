@@ -269,11 +269,21 @@ test('persists and serves .gif chat illustrations and injects motion guide only 
 
   await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', { aspectRatio: '16:9', style: 'anime' });
   const staticSys = (calls.at(-1)!.body.messages as { content: string }[])[0].content;
-  expect(staticSys).not.toContain('seamless looping animated GIF');
+  expect(staticSys).toContain('ONE frozen keyframe');
+  expect(staticSys).not.toContain('seamless loop');
 
   await json(`/chats/${chat.id}/messages/${msg.id}/illustrate/prompt`, 'POST', { aspectRatio: '16:9', style: 'anime', outputFormat: 'gif' });
   const gifSys = (calls.at(-1)!.body.messages as { content: string }[])[0].content;
-  expect(gifSys).toContain('seamless looping animated GIF');
+  expect(gifSys).not.toContain('ONE frozen keyframe');
+  expect(gifSys).not.toContain('single-frame');
+  expect(gifSys).toContain('fixed camera');
+  expect(gifSys).toContain('seamless loop');
+
+  await json(`/characters/${card.id}/art/prompt`, 'POST', { target: 'portrait', style: 'anime', output_format: 'gif' });
+  const charGifSys = (calls.at(-1)!.body.messages as { content: string }[])[0].content;
+  expect(charGifSys).not.toContain('single-frame');
+  expect(charGifSys).toContain('fixed camera');
+  expect(charGifSys).toContain('seamless loop');
 
   const created = await json(`/chats/${chat.id}/messages/${msg.id}/illustrate`, 'POST', {
     prompt: 'Candlelight flickering gently in rain',
