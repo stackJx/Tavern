@@ -51,12 +51,47 @@ function draftFor(session: AiCreatorSession, input: unknown) {
     : parse(creatorLorebookDraftSchema.strict(), input);
 }
 
-export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
-  const { aiCreator, characters, lorebooks, providers } = repos;
+export function createCreatorArtService(repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
+  const { aiCreator } = repos;
   const get = (id: string) => requireFound(aiCreator.get(id), 'Creator session');
   const idle = (id: string) => {
     if (active.has(id)) throw new ApiError(409, 'CREATOR_STREAM_ACTIVE', 'Wait for the current creator turn to finish');
   };
+  function describe(session: AiCreatorSession, options: ArtPromptOptions, signal: AbortSignal) {
+    const context = { repos, adapters, signal };
+    return session.kind === 'character'
+      ? buildCharacterArtPrompt(context, session.current_draft, { ...options, target: 'avatar' })
+      : buildWorldArtPrompt(context, { name: session.title, description: '', entries: session.current_draft.entries }, { ...options, target: 'cover' });
+  }
+
+  async function generate(id: string, input: ReturnType<typeof creatorDraftArtGenerateRequestSchema.parse>, request: AbortSignal, rendering?: () => void) {
+    const session = get(id);
+    idle(id);
+    const controller = new AbortController();
+    active.set(id, controller);
+    try {
+      const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
+      const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, request]),
+        (signal) => describe(session, { style: input.style, extra_notes: input.extra_notes, image_provider_id: input.provider_id }, signal), diagnostics, rendering);
+      return saveCreatorDraftArtResult(id, image, request);
+    } finally { active.delete(id); }
+  }
+  function saveCreatorDraftArtResult(id: string, image: Awaited<ReturnType<typeof renderArt>>, request: AbortSignal) {
+    request.throwIfAborted();
+    const session = get(id);
+    const draft_art_path = saveCreatorDraftArt(assetRoot, id, image.ext, image.bytes);
+    let updated;
+    try { updated = requireFound(aiCreator.update(id, { draft_art_path }), 'Creator session'); }
+    catch (error) { removeCreatorDraftArtFile(assetRoot, draft_art_path); throw error; }
+    if (session.draft_art_path) removeCreatorDraftArtFile(assetRoot, session.draft_art_path);
+    return { session: updated, asset_path: draft_art_path, prompt: image.prompt, fallback: image.fallback, dialect: image.dialect, negative_prompt: image.negative_prompt, extracted_anchor: image.extracted_anchor };
+  }
+  return { generate, get, idle, describe };
+}
+
+export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
+  const { aiCreator, characters, lorebooks, providers } = repos;
+  const { generate, get, idle, describe } = createCreatorArtService(repos, adapters, active, fetcher, assetRoot, diagnostics);
   const recentLore = (id: string | null | undefined, limit: number) => {
     if (!id) return [];
     return (lorebooks.detail(id)?.entries ?? []).flatMap((entry) => {
@@ -79,13 +114,6 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
     }
     lorebooks.update(id, {});
     return id;
-  }
-
-  function describe(session: AiCreatorSession, options: ArtPromptOptions, signal: AbortSignal) {
-    const context = { repos, adapters, signal };
-    return session.kind === 'character'
-      ? buildCharacterArtPrompt(context, session.current_draft, { ...options, target: 'avatar' })
-      : buildWorldArtPrompt(context, { name: session.title, description: '', entries: session.current_draft.entries }, { ...options, target: 'cover' });
   }
 
   function removeAppliedArt(path: string) {
@@ -204,21 +232,8 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
     .post('/:id/art/generate', async (c) => {
       const id = c.req.param('id');
       const input = parse(creatorDraftArtGenerateRequestSchema, await readJson(c));
-      const session = get(id);
-      idle(id);
-      const controller = new AbortController();
-      active.set(id, controller);
-      try {
-        const ratio = input.aspect_ratio ?? (session.kind === 'character' ? '1:1' : '16:9');
-        const image = await renderArt(repos, fetcher, input, ratio, AbortSignal.any([controller.signal, c.req.raw.signal]),
-          (signal) => describe(session, { style: input.style, extra_notes: input.extra_notes, image_provider_id: input.provider_id }, signal), diagnostics);
-        const draft_art_path = saveCreatorDraftArt(assetRoot, id, image.ext, image.bytes);
-        let updated;
-        try { updated = requireFound(aiCreator.update(id, { draft_art_path }), 'Creator session'); }
-        catch (error) { removeCreatorDraftArtFile(assetRoot, draft_art_path); throw error; }
-        if (session.draft_art_path) removeCreatorDraftArtFile(assetRoot, session.draft_art_path);
-        return c.json({ session: updated, asset_path: draft_art_path, prompt: image.prompt, fallback: image.fallback }, 201);
-      } finally { active.delete(id); }
+      const result = await generate(id, input, c.req.raw.signal);
+      return c.json(result, 201);
     })
     .delete('/:id/art', (c) => {
       const id = c.req.param('id');

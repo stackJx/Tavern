@@ -33,9 +33,10 @@ const schema = z.object({
 export const cleanVisualText = (text: string) => text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export function redactArtText(repos: Repositories, value: string) {
-  for (const { api_key } of [...repos.providers.list(), ...repos.imageProviders.list()]) {
-    if (api_key) value = value.replaceAll(api_key, '[redacted]');
-  }
+  const secrets = [...repos.providers.list(), ...repos.imageProviders.list(), ...repos.ttsProviders.list()]
+    .flatMap(provider => [provider.api_key, ...Object.values(provider.extra_headers)])
+    .filter(Boolean).sort((a,b) => b.length - a.length);
+  for (const secret of secrets) value = value.replaceAll(secret, '[redacted]');
   return value;
 }
 

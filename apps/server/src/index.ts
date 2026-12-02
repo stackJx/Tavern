@@ -34,6 +34,14 @@ process.on('unhandledRejection', (reason) => {
 });
 
 let shuttingDown = false;
+function stopServer() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  server.close();
+}
+process.once('SIGINT', stopServer);
+process.once('SIGTERM', stopServer);
+
 process.on('uncaughtException', (error) => {
   app.diagnostics.recordEvent({
     level: 'fatal',

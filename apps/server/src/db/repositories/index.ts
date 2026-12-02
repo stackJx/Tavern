@@ -1,4 +1,5 @@
 import { imageProviderSchema, ttsProviderSchema } from '@tavern/shared';
+import { imageJobRepository } from './image-job.repo.js';
 import { defaultRecords } from './default-records.js';
 import { regexRepository } from './regex.repo.js';
 import type { Database } from '../connection.js';
@@ -12,6 +13,7 @@ import { providerRepository } from './provider.repo.js';
 
 export function createRepositories(db: Database) {
   return {
+    imageJobs: imageJobRepository(db),
     aiCreator: aiCreatorRepository(db),
     regex: regexRepository(db),
     characters: characterRepository(db),

@@ -500,7 +500,30 @@ const pacingSql = `
 ALTER TABLE chats ADD COLUMN pacing_config_json TEXT NOT NULL DEFAULT '{}';
 `;
 
-export const schemaVersion = 12;
+const imageJobsSql = `
+CREATE TABLE IF NOT EXISTS image_jobs (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  target_label TEXT NOT NULL DEFAULT '',
+  request_json TEXT NOT NULL DEFAULT '{}',
+  result_json TEXT NULL,
+  error_code TEXT NULL,
+  error_message TEXT NULL,
+  started_at TEXT NULL,
+  finished_at TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_image_jobs_status_updated ON image_jobs(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_image_jobs_dedupe ON image_jobs(dedupe_key, status);
+CREATE INDEX IF NOT EXISTS idx_image_jobs_target ON image_jobs(kind, target_id, created_at DESC);
+`;
+
+export const schemaVersion = 13;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -552,6 +575,10 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 12)) {
       db.exec(pacingSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 12, 'pacing_and_prompt_quality', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 13)) {
+      db.exec(imageJobsSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 13, 'async_image_jobs', new Date().toISOString());
     }
   });
 }

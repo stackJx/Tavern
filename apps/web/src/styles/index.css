@@ -979,3 +979,6 @@ textarea.composer-input { min-height: 48px; border: 0; background: transparent; 
 .preset-template-head strong { font-size: 14px; font-weight: 650; }
 .preset-template-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .preset-template-desc { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+
+.image-job-center { z-index: 100; width: min(360px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow-y: auto; background: var(--bg-surface); }
+.image-job-center ul { list-style: none; padding: 0; margin: 0; }

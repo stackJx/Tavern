@@ -1,3 +1,5 @@
+import { imageJobRoutes } from './routes/image-jobs.js';
+import { createImageJobRunner } from './core/image-gen/job-runner.js';
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -160,6 +162,8 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       }
     });
   });
+  const imageJobs = createImageJobRunner({db,repos,root:assetRoot,adapters,fetcher:fetcher ?? fetch,creatorStreams,diagnostics,quiescing:()=>quiescing});
+  app.route('/api/image-jobs', imageJobRoutes(repos,imageJobs));
   app.route('/api/diagnostics', diagnosticsRoutes(diagnostics, config.trustProxy));
   app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot, diagnostics));
   app.route('/api/ai-assist', aiAssistRoutes(repos, adapters));
@@ -176,7 +180,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     app.route('/api/auth', authRoutes(db, config.trustProxy));
   }
   app.route('/api/backup', backupRoutes(live, dataDir, async () => {
-    if (apiRequests > 1 || active.size || summaries.size || creatorStreams.size) {
+    if (apiRequests > 1 || active.size || summaries.size || creatorStreams.size || imageJobs.activeCount) {
       throw new ApiError(409, 'RESTORE_BUSY', 'Wait for active requests and generation before restoring a backup');
     }
     quiescing = true;
@@ -184,6 +188,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     const release = () => {
       quiescing = false;
       diagnostics.setQuiescing(false);
+      imageJobs.recover();
       background.resume();
     };
     vault.clearQueue();
@@ -276,6 +281,6 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   });
   return Object.assign(app, {
     diagnostics,
-    closeDatabase: () => { vault.clearQueue(); void background.pause(); live.current().close(); },
+    closeDatabase: () => { imageJobs.shutdown(); vault.clearQueue(); void background.pause(); live.current().close(); },
   });
 }

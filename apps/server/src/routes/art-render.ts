@@ -19,7 +19,7 @@ export interface ArtPromptDescription {
 export async function renderArt(repos: Repositories, fetcher: Fetch,
   input: { provider_id?: string; prompt?: string; negative_prompt?: string }, ratio: ArtAspectRatio, request: AbortSignal,
   describe: (signal: AbortSignal) => Promise<ArtPromptDescription>,
-  diagnostics?: DiagnosticsService) {
+  diagnostics?: DiagnosticsService, rendering?: () => void) {
   const provider = input.provider_id ? requireFound(repos.imageProviders.get(input.provider_id), 'Image provider') : repos.imageProviders.getDefault();
   if (!provider) throw new ApiError(409, 'IMAGE_PROVIDER_REQUIRED', 'Configure an image provider first');
   const signal = AbortSignal.any([request, AbortSignal.timeout(90_000)]);
@@ -37,6 +37,8 @@ export async function renderArt(repos: Repositories, fetcher: Fetch,
       : await describe(signal);
     const prompt = redactArtText(repos, description.prompt);
     const negative_prompt = description.negative_prompt ? redactArtText(repos, description.negative_prompt) : undefined;
+    signal.throwIfAborted();
+    rendering?.();
     const picture = await generateImage(fetcher, provider, prompt, ratio, signal, negative_prompt);
     signal.throwIfAborted();
     diagnostics?.recordMetric({

@@ -12,6 +12,7 @@ export class ApiError extends Error {
     readonly code: string,
     readonly status?: number,
     readonly requestId?: string,
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -93,7 +94,7 @@ export async function request(path: string, method: string, body?: unknown, sign
     if ((res.status === 401 && failure?.error?.code === 'AUTH_REQUIRED') || (res.status === 403 && failure?.error?.code === 'ACCOUNT_DISABLED' && path !== '/auth/me' && path !== '/auth/login')) {
       window.dispatchEvent(new CustomEvent('tavern:auth-status', { detail: { enabled: true, authenticated: false } }));
     }
-    throw new ApiError(failure?.error?.message ?? '请求失败，请重试', failure?.error?.code ?? 'REQUEST_FAILED', res.status, requestId);
+    throw new ApiError(failure?.error?.message ?? '请求失败，请重试', failure?.error?.code ?? 'REQUEST_FAILED', res.status, requestId, failure?.error?.details);
   }
 
   if (!skipDiagnostics) {

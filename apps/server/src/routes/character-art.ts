@@ -35,8 +35,8 @@ async function hasTransparency(bytes: Buffer) {
   } catch { return false; }
 }
 
-export function characterArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>,
-  fetcher: Fetch, detail: (id: string) => Character, diagnostics?: DiagnosticsService) {
+export function createCharacterArtService(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>,
+  fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const { characters } = repos;
   const get = (id: string) => requireFound(characters.get(id), 'Character');
   const validate = (target: CharacterArtTarget, name?: string) => {
@@ -47,6 +47,61 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
     if (path) removeCharacterRelativeAsset(root, id, path.slice(id.length + 1));
   };
 
+  async function generate(id: string, input: ReturnType<typeof characterArtGenerateRequestSchema.parse>, request: AbortSignal, rendering?: () => void) {
+    validate(input.target, input.expression_name);
+    const card = get(id);
+    const { target, style, aspect_ratio } = input;
+    const image = await renderArt(repos, fetcher, input, aspect_ratio, request,
+      (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, {
+        target,
+        style,
+        expression_name: input.expression_name,
+        extra_notes: input.extra_notes,
+        image_provider_id: input.provider_id,
+      }),
+      diagnostics, rendering);
+    return saveCharacterArtResult(id, input, image, request);
+  }
+
+  async function saveCharacterArtResult(id: string, input: ReturnType<typeof characterArtGenerateRequestSchema.parse>,
+    image: Awaited<ReturnType<typeof renderArt>>, request: AbortSignal) {
+    const { target, style, aspect_ratio, set_as_avatar } = input;
+    const hasAlpha = target !== 'avatar' && await hasTransparency(image.bytes);
+    request.throwIfAborted();
+    const latest = get(id);
+    const name = input.expression_name ? redactArtText(repos, input.expression_name) : target;
+    const asset_path = saveCharacterArtFile(root, id, target, image.ext, image.bytes, name);
+    const uri = 'embedded://' + asset_path.slice(id.length + 1);
+    const updateAvatar = set_as_avatar || target === 'avatar';
+    const old = updateAvatar ? detachedAvatar(latest, asset_path) : undefined;
+    try {
+      transaction(db, () => {
+        characters.update(id, {
+          ...(target !== 'avatar' && { assets: [...latest.assets, {
+            type: target === 'expression' ? 'emotion' : 'portrait', name, uri, ext: image.ext, has_alpha: hasAlpha,
+          }] }),
+          ...(updateAvatar && { avatar_path: asset_path }),
+        });
+        if (old) clearDanglingVisualPaths(repos, [old]);
+      });
+    } catch (error) { removeOld(id, asset_path); throw error; }
+    removeOld(id, old);
+    return {
+      character: get(id),
+      asset: { target, uri, asset_path, name, prompt: image.prompt, style, aspect_ratio },
+      fallback: image.fallback,
+      dialect: image.dialect,
+      ...(image.negative_prompt ? { negative_prompt: image.negative_prompt } : {}),
+      ...(image.extracted_anchor ? { extracted_anchor: image.extracted_anchor } : {}),
+    };
+  }
+  return { generate, get, validate, removeOld, uriSchema };
+}
+
+export function characterArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>,
+  fetcher: Fetch, detail: (id: string) => Character, diagnostics?: DiagnosticsService) {
+  const { characters } = repos;
+  const { generate, get, validate, removeOld, uriSchema } = createCharacterArtService(db, repos, root, adapters, fetcher, diagnostics);
   return new Hono()
     .post('/:id/art/prompt', async (c) => {
       const input = parse(characterArtPromptRequestSchema, await readJson(c));
@@ -56,46 +111,8 @@ export function characterArtRoutes(db: Database, repos: Repositories, root: stri
     .post('/:id/art/generate', async (c) => {
       const id = c.req.param('id');
       const input = parse(characterArtGenerateRequestSchema, await readJson(c));
-      validate(input.target, input.expression_name);
-      const card = get(id);
-      const { target, style, aspect_ratio, set_as_avatar } = input;
-      const image = await renderArt(repos, fetcher, input, aspect_ratio, c.req.raw.signal,
-        (signal) => buildCharacterArtPrompt({ repos, adapters, signal }, card, {
-          target,
-          style,
-          expression_name: input.expression_name,
-          extra_notes: input.extra_notes,
-          image_provider_id: input.provider_id,
-        }),
-        diagnostics);
-      const hasAlpha = target !== 'avatar' && await hasTransparency(image.bytes);
-      c.req.raw.signal.throwIfAborted();
-      const latest = get(id);
-      const name = input.expression_name ? redactArtText(repos, input.expression_name) : target;
-      const asset_path = saveCharacterArtFile(root, id, target, image.ext, image.bytes, name);
-      const uri = 'embedded://' + asset_path.slice(id.length + 1);
-      const updateAvatar = set_as_avatar || target === 'avatar';
-      const old = updateAvatar ? detachedAvatar(latest, asset_path) : undefined;
-      try {
-        transaction(db, () => {
-          characters.update(id, {
-            ...(target !== 'avatar' && { assets: [...latest.assets, {
-              type: target === 'expression' ? 'emotion' : 'portrait', name, uri, ext: image.ext, has_alpha: hasAlpha,
-            }] }),
-            ...(updateAvatar && { avatar_path: asset_path }),
-          });
-          if (old) clearDanglingVisualPaths(repos, [old]);
-        });
-      } catch (error) { removeOld(id, asset_path); throw error; }
-      removeOld(id, old);
-      return c.json({
-        character: detail(id),
-        asset: { target, uri, asset_path, name, prompt: image.prompt, style, aspect_ratio },
-        fallback: image.fallback,
-        dialect: image.dialect,
-        ...(image.negative_prompt ? { negative_prompt: image.negative_prompt } : {}),
-        ...(image.extracted_anchor ? { extracted_anchor: image.extracted_anchor } : {}),
-      }, 201);
+      const result = await generate(id, input, c.req.raw.signal);
+      return c.json({ ...result, character: detail(id) }, 201);
     })
     .post('/:id/avatar-from-asset', async (c) => {
       const id = c.req.param('id');

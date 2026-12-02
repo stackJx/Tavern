@@ -261,3 +261,12 @@ test('trusts proxy IP buckets only when enabled and uses the direct URL for secu
   for (let i = 0; i < 9; i++) await plain('192.0.2.' + (100 + i), 'wrong passphrase');
   expect((await plain('192.0.2.200', password)).status).toBe(429);
 });
+
+test('image job records and commands are administrator only', async () => {
+  const {token} = await player(await admin(),'image-reader');
+  for (const [path,method] of [['/image-jobs','GET'],['/image-jobs','POST'],['/image-jobs/example','GET'],['/image-jobs/example/cancel','POST'],['/image-jobs/example','DELETE']]) {
+    const response = await req(path,method,undefined,token);
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe('FORBIDDEN');
+  }
+});

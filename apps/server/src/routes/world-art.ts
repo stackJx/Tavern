@@ -17,7 +17,7 @@ import type { Repositories } from '../db/repositories/index.js';
 import { renderArt } from './art-render.js';
 import { ApiError, parse, readJson, readUploadForm, requireFound } from './http.js';
 
-export function worldArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
+export function createWorldArtService(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
   const { lorebooks } = repos;
   const get = (id: string) => requireFound(lorebooks.detail(id), 'Lorebook');
   const getEntry = (id: string, entryId?: string) => {
@@ -34,7 +34,7 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
     return { book, entry };
   }
   type Settings = ReturnType<typeof worldArtGenerateRequestSchema.parse>;
-  function save(id: string, settings: Settings, image: { bytes: Buffer; ext: string; prompt?: string; fallback?: boolean }) {
+  function saveWorldArtResult(id: string, settings: Settings, image: { bytes: Buffer; ext: string; prompt?: string; fallback?: boolean }) {
     const { book, entry } = verify(id, settings, true);
     const path = saveLorebookArt(root, id, settings.target, image.ext, image.bytes, entry?.id);
     const old = settings.target === 'cover' ? book.cover_path : entry?.image_path;
@@ -63,6 +63,24 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
     return { lorebook: get(id), asset_path: path, asset, entry: updatedEntry, prompt: image.prompt, fallback: image.fallback };
   }
 
+  async function generate(id: string, input: ReturnType<typeof worldArtGenerateRequestSchema.parse>, request: AbortSignal, rendering?: () => void) {
+    const { book } = verify(id, input, true);
+    const image = await renderArt(repos, fetcher, input, input.aspect_ratio, request,
+      (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, {
+        ...input,
+        image_provider_id: input.provider_id,
+        provider_id: undefined,
+      }),
+      diagnostics, rendering);
+    request.throwIfAborted();
+    return { ...saveWorldArtResult(id, input, image), dialect: image.dialect, negative_prompt: image.negative_prompt };
+  }
+  return { generate, get, verify, saveWorldArtResult };
+}
+
+export function worldArtRoutes(db: Database, repos: Repositories, root: string, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, diagnostics?: DiagnosticsService) {
+  const { lorebooks } = repos;
+  const { generate, get, verify, saveWorldArtResult } = createWorldArtService(db, repos, root, adapters, fetcher, diagnostics);
   return new Hono()
     .post('/:id/art/prompt', async (c) => {
       const input = parse(worldArtPromptRequestSchema, await readJson(c));
@@ -72,15 +90,8 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
     .post('/:id/art/generate', async (c) => {
       const id = c.req.param('id');
       const input = parse(worldArtGenerateRequestSchema, await readJson(c));
-      const { book } = verify(id, input, true);
-      const image = await renderArt(repos, fetcher, input, input.aspect_ratio, c.req.raw.signal,
-        (signal) => buildWorldArtPrompt({ repos, adapters, signal }, book, {
-          ...input,
-          image_provider_id: input.provider_id,
-          provider_id: undefined,
-        }),
-        diagnostics);
-      return c.json(save(id, input, image), 201);
+      const result = await generate(id, input, c.req.raw.signal);
+      return c.json(result, 201);
     })
     .post('/:id/art/upload', async (c) => {
       const { file, form } = await readUploadForm(c, 5 * 1024 * 1024);
@@ -91,7 +102,7 @@ export function worldArtRoutes(db: Database, repos: Repositories, root: string, 
       const bytes = Buffer.from(await file.arrayBuffer());
       try { validateAvatar(bytes, file.name); }
       catch { throw new ApiError(400, 'INVALID_ART_IMAGE', 'Expected a PNG, JPG, WebP or GIF image'); }
-      return c.json(save(c.req.param('id'), input, { bytes, ext: extname(file.name).slice(1).toLowerCase() }), 201);
+      return c.json(saveWorldArtResult(c.req.param('id'), input, { bytes, ext: extname(file.name).slice(1).toLowerCase() }), 201);
     })
     .delete('/:id/art', async (c) => {
       const id = c.req.param('id');

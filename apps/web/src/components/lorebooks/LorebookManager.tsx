@@ -1,3 +1,4 @@
+import { useArtCompletion } from '../illustrations/use-art-completion';
 import { ArrowLeft, BookOpenText, Download, Ellipsis, ImagePlus, Plus, Save, Sparkles, Trash2, Upload } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -138,6 +139,9 @@ export default function LorebookManager({ id }: { id: string }) {
   };
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  useArtCompletion('world_art',id,async alive=>{
+    const book=await lorebooksApi.get(id); if(alive()) setBook(book);
+  });
   const [create, setCreate] = useState(false);
   const [name, setName] = useState('');
   const useRequest = useAction();

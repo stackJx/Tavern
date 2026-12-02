@@ -23,3 +23,4 @@ export * from './schemas/cloud.js';
 export * from './schemas/art.js';
 export * from './schemas/diagnostics.js';
 export * from './presets/templates.js';
+export * from './schemas/image-job.js';

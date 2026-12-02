@@ -22,6 +22,7 @@ export default function CharacterLibrary({ id, stage = false }: { id: string; st
   const { characters, refresh } = useCatalog();
   const navigate = useUI((state) => state.navigate);
   const player = usePlayer();
+  const characterTab = useUI(state=>state.characterTab);
   const [ai, setAi] = useState(false);
   const [drawing, setDrawing] = useState<string>();
   const [deleting, setDeleting] = useState<{ targets: { id: string; name: string }[]; batch?: boolean }>();
@@ -91,6 +92,6 @@ export default function CharacterLibrary({ id, stage = false }: { id: string; st
     {drawing && <Suspense fallback={null}><ArtGeneratorModal mode="character" id={drawing} close={() => setDrawing(undefined)} /></Suspense>}
     {deleting && <CharacterDeleteDialog targets={deleting.targets} batch={deleting.batch} onClose={() => setDeleting(undefined)} onDeleted={() => batch.clear()} />}
     {!player && ai && <Suspense fallback={null}><AiCreatorModal mode="character" close={() => setAi(false)} /></Suspense>}
-    {!player && id && <CharacterDetailDrawer key={id} id={id} onClose={() => navigate('characters')} />}
+    {!player && id && <CharacterDetailDrawer key={id + (characterTab ?? '')} id={id} initialTab={characterTab} onClose={() => navigate('characters')} />}
   </div>;
 }

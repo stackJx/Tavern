@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
+import { imageJobSchema } from '@tavern/shared';
+import { useImageJobs } from '../stores/image-jobs.store';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { useDom } from './dom-fixture';
 
-const mocks = vi.hoisted(() => ({ generateArt: vi.fn(), refresh: vi.fn(), saveVisualAnchor: vi.fn() }));
-vi.mock('../api/characters', () => ({ charactersApi: { generateArt: mocks.generateArt, saveVisualAnchor: mocks.saveVisualAnchor } }));
+const mocks = vi.hoisted(() => ({ get:vi.fn().mockResolvedValue({id:"character"}), refresh: vi.fn(), saveVisualAnchor: vi.fn() }));
+vi.mock('../api/characters', () => ({ charactersApi: { get: mocks.get, saveVisualAnchor: mocks.saveVisualAnchor } }));
 vi.mock('../stores/catalog.store', () => ({ useCatalog: (select: (state: unknown) => unknown) =>
   select({ imageProviders: [{ id: 'provider', name: 'Painter' }], refresh: mocks.refresh }) }));
 vi.mock('../components/ui', async (importOriginal) => ({
@@ -30,35 +32,46 @@ test.each([256, 0])('uses the actual image dimensions when decode rejects (%i px
   expect(document.body.textContent?.includes('图片加载失败')).toBe(width === 0);
 });
 
-test('keeps the first and repeat generation timers inside the preview', async () => {
-  const first = Promise.withResolvers<unknown>();
-  const repeat = Promise.withResolvers<unknown>();
-  const notify = Promise.withResolvers<void>();
-  mocks.generateArt.mockReturnValueOnce(first.promise).mockReturnValueOnce(repeat.promise);
-  await dom.render(<ArtGeneratorModal mode="character" id="character" close={() => {}} onGenerated={() => notify.promise} />);
-  await act(() => dom.button('开始生图').click());
-  const preview = document.querySelector('.art-preview')!;
-  expect(preview.querySelector('.art-placeholder')?.textContent).toMatch(/正在生成图片（\d+s）…/);
-  await act(() => first.resolve({ asset: { asset_path: 'character/first.png', prompt: 'Portrait' } }));
-  expect(preview.querySelector('.art-generating-overlay')).toBeNull();
-  await act(() => notify.resolve());
-  await act(() => dom.button('再生成一张').click());
-  expect(preview.querySelector('img')?.getAttribute('src')).toContain('first.png');
-  expect(preview.querySelector('.art-generating-overlay')?.textContent).toMatch(/正在生成新图片（\d+s）…/);
-  await act(() => repeat.resolve({ asset: { asset_path: 'character/second.png', prompt: 'Portrait' } }));
-  expect(preview.querySelector('.art-generating-overlay')).toBeNull();
-  expect(preview.querySelector('img')?.getAttribute('src')).toContain('second.png');
-});
-
-test('saves the successful portrait prompt as a fixed visual anchor', async () => {
-  const updated = { id: 'character', extensions: { tavern_visual_anchor: 'Dark-blue hair' } };
-  const onGenerated = vi.fn();
-  mocks.generateArt.mockResolvedValueOnce({ asset: { asset_path: 'character/portrait.png', prompt: 'Dark-blue hair' } });
+test('restores an active portrait after closing and saves the completed visual anchor', async () => {
+  const close=vi.fn();
+  const onGenerated=vi.fn();
+  const job=imageJobSchema.parse({id:'art1',kind:'character_art',status:'rendering',target_id:'character',
+    target_label:'Guide',dedupe_key:'character:character:portrait:',request:{args:{target:'portrait'}},
+    started_at:new Date().toISOString(),created_at:new Date().toISOString(),updated_at:new Date().toISOString()});
+  useImageJobs.setState({jobs:{[job.id]:job}});
+  await dom.render(<ArtGeneratorModal mode="character" id="character" close={close} onGenerated={onGenerated}/>);
+  expect(document.querySelector('.art-preview')?.textContent).toMatch(/正在绘制图片（\d+s）/);
+  await act(()=>dom.button('后台继续').click());expect(close).toHaveBeenCalled();
+  await dom.render(<div/>);
+  useImageJobs.setState({jobs:{[job.id]:{...job,status:'succeeded',result:{
+    asset_path:'character/portrait.png',prompt:'Portrait',extracted_anchor:'Dark-blue hair',negative_prompt:'blur'}}}});
+  await dom.render(<ArtGeneratorModal mode="character" id="character" target="portrait" close={close} onGenerated={onGenerated}/>);
+  expect(document.querySelector('.art-preview img')?.getAttribute('src')).toContain('portrait.png');
+  expect(onGenerated).toHaveBeenCalledWith({id:'character'});
+  const updated={id:'character',extensions:{tavern_visual_anchor:'Dark-blue hair'}};
   mocks.saveVisualAnchor.mockResolvedValueOnce(updated);
-  await dom.render(<ArtGeneratorModal mode="character" id="character" target="portrait" close={() => {}} onGenerated={onGenerated} />);
-  await act(() => dom.button('开始生图').click());
-  await act(() => dom.button('将此次人物特征存为外观锚点').click());
-  expect(mocks.saveVisualAnchor).toHaveBeenCalledWith('character', 'Dark-blue hair');
+  await act(()=>dom.button('将此次人物特征存为外观锚点').click());
+  expect(mocks.saveVisualAnchor).toHaveBeenCalledWith('character','Dark-blue hair');
   expect(onGenerated).toHaveBeenLastCalledWith(updated);
   expect(dom.button('已保存外观锚点').disabled).toBe(true);
+});
+
+test('retains the first preview while a second image renders, then replaces it on success', async () => {
+  const first = imageJobSchema.parse({
+    id: 'first', kind: 'character_art', target_id: 'repeat', target_label: 'Guide', status: 'succeeded',
+    dedupe_key: 'character:repeat:avatar:', request: { args: { target: 'avatar' } },
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z',
+    result: { asset_path: 'repeat/first.png', prompt: 'First portrait' },
+  });
+  useImageJobs.setState({jobs: {first}});
+  await dom.render(<ArtGeneratorModal mode="character" id="repeat" close={() => {}} />);
+  const next = { ...first, id: 'second', status: 'rendering' as const, result: null, created_at: new Date().toISOString() };
+  await act(() => useImageJobs.setState({jobs: {first, second: next}}));
+  const preview = document.querySelector('.art-preview')!;
+  expect(preview.querySelector('img')?.getAttribute('src')).toContain('first.png');
+  expect(preview.querySelector('.art-generating-overlay')?.textContent).toContain('正在绘制图片');
+  await act(() => useImageJobs.setState({jobs: {first, second: {...next, status: 'succeeded',
+    result: { asset_path: 'repeat/second.png', prompt: 'Second portrait' }}}}));
+  expect(preview.querySelector('.art-generating-overlay')).toBeNull();
+  expect(preview.querySelector('img')?.getAttribute('src')).toContain('second.png');
 });

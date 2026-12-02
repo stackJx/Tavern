@@ -1,3 +1,4 @@
+import { useArtCompletion } from '../illustrations/use-art-completion';
 import { characterStateConfigSchema } from '@tavern/shared';
 import { ArrowUpRight, Download, ImagePlus, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -41,7 +42,7 @@ function editableDraft(current?: CharacterDetail): Draft {
 }
 
 function CharacterForm({ current, close, initialTab, onSaved }: {
-  current?: CharacterDetail; close: () => void; initialTab: 'basic' | 'state'; onSaved?: () => void | Promise<void>;
+  current?: CharacterDetail; close: () => void; initialTab: 'basic' | 'state' | 'art'; onSaved?: () => void | Promise<void>;
 }) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
   const { lorebooks, refresh } = useCatalog();
@@ -55,6 +56,9 @@ function CharacterForm({ current, close, initialTab, onSaved }: {
   const [deleting, setDeleting] = useState(false);
   const { busy, run } = useAction();
   const id = current?.id;
+  useArtCompletion('character_art',id,async alive=>{
+    const card=await charactersApi.get(id!); if(alive()) updateArt(card);
+  });
   const update = (parts: Partial<Draft>) => setDraft((before) => ({ ...before, ...parts }));
   const renderFields = (fields: Record<string, string>) => Object.entries(fields).map(([name, label]) => {
     const field = name as keyof typeof basicFields | keyof typeof promptFields;
@@ -155,7 +159,7 @@ function CharacterForm({ current, close, initialTab, onSaved }: {
 }
 
 export function CharacterDetailDrawer({ id, onClose, initialTab = 'basic', onSaved }: {
-  id: string; onClose: () => void; initialTab?: 'basic' | 'state'; onSaved?: () => void | Promise<void>;
+  id: string; onClose: () => void; initialTab?: 'basic' | 'state' | 'art'; onSaved?: () => void | Promise<void>;
 }) {
   const create = id === 'new';
   const [current, setCurrent] = useState<CharacterDetail>();

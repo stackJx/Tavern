@@ -38,6 +38,7 @@ export function exportBackup(db: Database, assets: string, includeSecrets: boole
           DELETE FROM app_settings WHERE key IN ('auth_config', 'embedding_config', 'cloud_session_secret');
           DELETE FROM diagnostic_events;
           DELETE FROM telemetry_metrics;
+          DELETE FROM image_jobs;
           VACUUM;
         `);
       } finally { copy.close(); }
@@ -136,6 +137,7 @@ function validate(db: Database, current = false) {
     db.prepare('SELECT image_path FROM lorebook_entries LIMIT 0');
     db.prepare('SELECT draft_art_path FROM ai_creator_sessions LIMIT 0');
     db.prepare('SELECT id, level, source, fingerprint, request_id, breadcrumbs_json, resolved FROM diagnostic_events LIMIT 0');
+    db.prepare('SELECT id, kind, status, dedupe_key, target_id, request_json, result_json, error_code FROM image_jobs LIMIT 0');
     db.prepare('SELECT id, kind, name, duration_ms, ttfb_ms, ok FROM telemetry_metrics LIMIT 0');
     loadAuth(db);
   }

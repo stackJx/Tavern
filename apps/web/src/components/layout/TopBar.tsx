@@ -1,3 +1,4 @@
+import { ImageJobCenter } from './ImageJobCenter';
 import { Ellipsis, Gauge, GitBranch, Menu, Moon, PanelRight, Pencil, Sun, Theater, Trash2 } from 'lucide-react';
 import type { Chat } from '@tavern/shared';
 import { lazy, Suspense, useState } from 'react';
@@ -37,6 +38,7 @@ export function TopBar({ desktop, onRename, onDelete }: {
       {chat && <ChatModelMenu chat={chat} />}
     </div>
     <div className="topbar-controls">
+      {!player && <ImageJobCenter />}
       {chat && mobile && <DropdownMenu trigger={<Button size="icon" variant="ghost" aria-label="管理当前会话"><Ellipsis /></Button>} items={[
         { label: '重命名会话', icon: <Pencil size={16} />, disabled: generation?.id === chat.id, select: () => onRename(chat) },
         { label: '删除当前会话', icon: <Trash2 size={16} />, disabled: generation?.id === chat.id, danger: true, select: () => onDelete(chat) },

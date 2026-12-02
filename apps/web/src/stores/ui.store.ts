@@ -14,6 +14,7 @@ export const initialTheme: Theme = localStorage.getItem('tavern.theme') === 'lig
 interface UIState {
   view: View;
   recordId: string;
+  characterTab?: 'art';
   theme: Theme;
   leftOpen: boolean;
   collapsed: boolean;
@@ -25,7 +26,7 @@ interface UIState {
   memoryFocus: number;
   systemSettings: boolean;
   sendShortcut: 'enter' | 'modifier';
-  navigate: (view: View, recordId?: string, replace?: boolean) => void;
+  navigate: (view: View, recordId?: string, replace?: boolean, characterTab?: 'art') => void;
   toggleTheme: () => void;
   setLeft: (open: boolean) => void;
   toggleCollapse: () => void;
@@ -42,14 +43,14 @@ export const useUI = create<UIState>((set) => ({
   ...readRoute(), theme: initialTheme, leftOpen: false, collapsed: false,
   contextDesktop: false, contextMobile: false, inspector: false, newChat: false, quickConnect: false, memoryFocus: 0, systemSettings: false,
   sendShortcut: localStorage.getItem('tavern.sendShortcut') === 'modifier' ? 'modifier' : 'enter',
-  navigate(view, recordId = '', replace = false) {
+  navigate(view, recordId = '', replace = false, characterTab) {
     const path = recordId ? (view === 'chats' ? '/chats' : paths[view]) + '/' + encodeURIComponent(recordId) : paths[view];
     if (location.pathname !== path) {
       if (replace) history.replaceState(null, '', path);
       else history.pushState(null, '', path);
     }
     addBreadcrumb({ type: 'nav', label: '切换到 ' + view, detail: recordId ? 'record' : '' });
-    set({ view, recordId, leftOpen: false, contextMobile: false, inspector: false, memoryFocus: 0 });
+    set({ view, recordId, characterTab, leftOpen: false, contextMobile: false, inspector: false, memoryFocus: 0 });
   },
   toggleTheme: () => set(({ theme }) => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -72,4 +73,4 @@ export const useUI = create<UIState>((set) => ({
     set({ sendShortcut });
   },
 }));
-window.addEventListener('popstate', () => useUI.setState({ ...readRoute(), leftOpen: false, contextMobile: false, inspector: false, memoryFocus: 0 }));
+window.addEventListener('popstate', () => useUI.setState({ ...readRoute(), characterTab: undefined, leftOpen: false, contextMobile: false, inspector: false, memoryFocus: 0 }));

@@ -124,11 +124,14 @@ export function clearDeletedIllustrationBackgrounds(repos: Repositories, paths: 
   clearDanglingVisualPaths(repos, paths);
 }
 
-export function chatIllustrationRoutes(
-  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService,
+// Both the synchronous endpoint and the job worker reserve the same message version.
+const illustrationLocks = new WeakMap<Repositories, Set<string>>();
+export function createChatIllustrationService(
+  repos: Repositories, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService,
 ) {
   const { chats, imageProviders } = repos;
-  const generating = new Set<string>();
+  const generating = illustrationLocks.get(repos) ?? new Set<string>();
+  illustrationLocks.set(repos, generating);
   function target(chatId: string, messageId: string, input: GenerateIllustrationRequest) {
     const chat = requireFound(chats.get(chatId), 'Chat');
     const message = requireFound(chats.getMessage(chatId, messageId), 'Message');
@@ -142,156 +145,176 @@ export function chatIllustrationRoutes(
     const style = redact(provider, input.style ?? provider.default_style);
     return { chat, message, index, content, provider, style };
   }
-  return new Hono()
-    .post('/:chatId/messages/:messageId/illustrate/prompt', async (c) => {
-      const args = parse(generateIllustrationRequestSchema, await readJson(c, true));
-      const { chat, message, content, provider: image, style } = target(c.req.param('chatId'), c.req.param('messageId'), args);
-      const provider = (chat.provider_id && repos.providers.get(chat.provider_id)) || repos.providers.getDefault();
-      const model = chat.model_override || provider?.default_model;
-      if (!provider || !model) throw new ApiError(409, 'PROVIDER_REQUIRED', 'Configure a chat model to generate a scene description');
-      const started = performance.now();
-      const requestId = getRequestId() ?? null;
-      try {
-        const history = chats.tree(chat.id).pathTo(message.parent_id);
-        const promptResult = await buildSceneIllustrationPrompt({
-          repos,
-          adapters,
-          textProvider: provider,
-          textModel: model,
-          imageProvider: image,
-          chat,
-          message,
-          history,
-          sceneContent: content,
-          style,
-          aspectRatio: args.aspectRatio ?? '16:9',
-          userNotes: args.userNotes,
-          basePrompt: args.basePrompt,
-          refineInstruction: args.refineInstruction,
-          signal: c.req.raw.signal,
-        });
+  async function describe(chatId: string, messageId: string, args: GenerateIllustrationRequest, request: AbortSignal) {
+    const { chat, message, content, provider: image, style } = target(chatId, messageId, args);
+    const provider = (chat.provider_id && repos.providers.get(chat.provider_id)) || repos.providers.getDefault();
+    const model = chat.model_override || provider?.default_model;
+    if (!provider || !model) throw new ApiError(409, 'PROVIDER_REQUIRED', 'Configure a chat model to generate a scene description');
+    const started = performance.now();
+    const requestId = getRequestId() ?? null;
+    try {
+      const history = chats.tree(chat.id).pathTo(message.parent_id);
+      const promptResult = await buildSceneIllustrationPrompt({
+        repos,
+        adapters,
+        textProvider: provider,
+        textModel: model,
+        imageProvider: image,
+        chat,
+        message,
+        history,
+        sceneContent: content,
+        style,
+        aspectRatio: args.aspectRatio ?? '16:9',
+        userNotes: args.userNotes,
+        basePrompt: args.basePrompt,
+        refineInstruction: args.refineInstruction,
+        signal: request,
+      });
+      diagnostics?.recordMetric({
+        kind: 'llm_upstream',
+        name: `illustration.prompt:${provider.type}`,
+        request_id: requestId,
+        status_code: 200,
+        ok: true,
+        duration_ms: Math.round(performance.now() - started),
+        meta: { provider_type: provider.type },
+      });
+      return {
+        prompt: redact(image, promptResult.prompt),
+        ...(promptResult.negativePrompt ? { negativePrompt: redact(image, promptResult.negativePrompt) } : {}),
+        dialect: promptResult.dialect,
+        style,
+        swipeIndex: args.swipeIndex ?? message.active_swipe_index,
+      };
+    } catch (error) {
+      const duration_ms = Math.round(performance.now() - started);
+      if (!request.aborted) {
         diagnostics?.recordMetric({
           kind: 'llm_upstream',
           name: `illustration.prompt:${provider.type}`,
           request_id: requestId,
+          status_code: 502,
+          ok: false,
+          duration_ms,
+          error_code: 'IMAGE_PROMPT_FAILED',
+          meta: { provider_type: provider.type },
+        });
+        diagnostics?.recordEvent({
+          level: 'error',
+          source: 'server_upstream',
+          request_id: requestId,
+          code: 'IMAGE_PROMPT_FAILED',
+          message: error instanceof Error ? error.message : 'Illustration prompt generation failed',
+          stack: error instanceof Error ? (error.stack ?? null) : null,
+          route: `/api/chats/${chatId}/messages/${messageId}/illustrate/prompt`,
+          method: 'POST',
+          status_code: 502,
+          duration_ms,
+          context: imageUpstreamContext(error, provider),
+        });
+      }
+      throw new ApiError(502, 'IMAGE_PROMPT_FAILED', 'The chat model could not prepare the image prompt');
+    }
+  }
+  async function generate(chatId: string, messageId: string, args: GenerateIllustrationRequest, request: AbortSignal) {
+    const { chat, message, index, content, provider, style } = target(chatId, messageId, args);
+    const key = message.id + ':' + index;
+    if (generating.has(key) || generating.size >= 4) throw new ApiError(409, 'ILLUSTRATION_ACTIVE', 'An illustration is already being generated');
+    generating.add(key);
+    try {
+      const dialect = resolvePromptDialect(provider);
+      const fallbackNotes = args.userNotes?.trim() ? args.userNotes.trim() + '. ' : '';
+      const prompt = redact(
+        provider,
+        args.prompt ?? `${stylePromptFor(style, dialect)}. ${fallbackNotes}${cleanForSpeech(content).slice(0, 5000)}`,
+      );
+      const negativePrompt = args.negativePrompt?.trim() ? redact(provider, args.negativePrompt.trim()) : undefined;
+      const signal = AbortSignal.any([request, AbortSignal.timeout(120_000)]);
+      const aspectRatio = args.aspectRatio ?? '16:9';
+      const started = performance.now();
+      const requestId = getRequestId() ?? null;
+      let rendered: Awaited<ReturnType<typeof generateImage>>;
+      try {
+        rendered = await generateImage(fetcher, provider, prompt, aspectRatio, signal, negativePrompt);
+        signal.throwIfAborted();
+        diagnostics?.recordMetric({
+          kind: 'image_gen',
+          name: `illustration:${provider.type}`,
+          request_id: requestId,
           status_code: 200,
           ok: true,
           duration_ms: Math.round(performance.now() - started),
-          meta: { provider_type: provider.type },
-        });
-        return c.json({
-          prompt: redact(image, promptResult.prompt),
-          ...(promptResult.negativePrompt ? { negativePrompt: redact(image, promptResult.negativePrompt) } : {}),
-          dialect: promptResult.dialect,
-          style,
-          swipeIndex: args.swipeIndex ?? message.active_swipe_index,
+          meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
         });
       } catch (error) {
+        const failure = toImageUpstreamApiError(error, provider);
         const duration_ms = Math.round(performance.now() - started);
-        if (!c.req.raw.signal.aborted) {
+        if (!request.aborted) {
           diagnostics?.recordMetric({
-            kind: 'llm_upstream',
-            name: `illustration.prompt:${provider.type}`,
+            kind: 'image_gen',
+            name: `illustration:${provider.type}`,
             request_id: requestId,
-            status_code: 502,
+            status_code: failure.status,
             ok: false,
             duration_ms,
-            error_code: 'IMAGE_PROMPT_FAILED',
-            meta: { provider_type: provider.type },
+            error_code: failure.code,
+            meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
           });
           diagnostics?.recordEvent({
             level: 'error',
             source: 'server_upstream',
             request_id: requestId,
-            code: 'IMAGE_PROMPT_FAILED',
-            message: error instanceof Error ? error.message : 'Illustration prompt generation failed',
-            stack: error instanceof Error ? (error.stack ?? null) : null,
-            route: c.req.path,
-            method: c.req.method,
-            status_code: 502,
+            code: failure.code,
+            message: failure.message,
+            route: `/api/chats/${chatId}/messages/${messageId}/illustrate`,
+            method: 'POST',
+            status_code: failure.status,
             duration_ms,
-            context: imageUpstreamContext(error, provider),
+            context: { ...imageUpstreamContext(error, provider), aspect_ratio: aspectRatio },
           });
         }
-        throw new ApiError(502, 'IMAGE_PROMPT_FAILED', 'The chat model could not prepare the image prompt');
+        throw failure;
       }
+      return saveChatIllustrationResult({chat,message,index,content,provider,style}, rendered, prompt);
+    } finally { generating.delete(key); }
+  }
+  function saveChatIllustrationResult({ chat, message, index, content, provider, style }: ReturnType<typeof target>,
+    rendered: Awaited<ReturnType<typeof generateImage>>, prompt: string) {
+      const latest = chats.getMessage(chat.id, message.id);
+    if (!latest) throw new ApiError(404, 'TARGET_DELETED', 'Target message was deleted');
+    if (latest.active_swipe_index !== message.active_swipe_index || JSON.stringify(latest.swipes) !== JSON.stringify(message.swipes)
+      || (latest.swipes[index] ?? latest.content) !== content) {
+      throw new ApiError(409, 'SWIPE_CHANGED', 'The selected message version changed during generation');
+    }
+    const id = nanoid();
+    const asset = saveIllustration(assetRoot, chat.id, id, rendered.ext, rendered.bytes);
+    try {
+      return chats.illustrations.insert({
+        id, chat_id: chat.id, message_id: message.id, swipe_index: index, asset_path: asset, prompt_used: prompt,
+        style, model: redact(provider, provider.default_model), provider_name: redact(provider, provider.name), created_at: new Date().toISOString(),
+      });
+    } catch (error) {
+      removeIllustrationFiles(assetRoot, [asset]);
+      throw error;
+    }
+  }
+  return { target, describe, generate };
+}
+
+export function chatIllustrationRoutes(
+  db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService,
+) {
+  const { chats } = repos;
+  const { describe, generate } = createChatIllustrationService(repos, adapters, fetcher, assetRoot, diagnostics);
+  return new Hono()
+    .post('/:chatId/messages/:messageId/illustrate/prompt', async (c) => {
+      const args = parse(generateIllustrationRequestSchema, await readJson(c, true));
+      return c.json(await describe(c.req.param('chatId'), c.req.param('messageId'), args, c.req.raw.signal));
     })
     .post('/:chatId/messages/:messageId/illustrate', async (c) => {
       const args = parse(generateIllustrationRequestSchema, await readJson(c, true));
-      const { chat, message, index, content, provider, style } = target(c.req.param('chatId'), c.req.param('messageId'), args);
-      const key = message.id + ':' + index;
-      if (generating.has(key) || generating.size >= 4) throw new ApiError(409, 'ILLUSTRATION_ACTIVE', 'An illustration is already being generated');
-      generating.add(key);
-      let asset: string | undefined;
-      try {
-        const dialect = resolvePromptDialect(provider);
-        const fallbackNotes = args.userNotes?.trim() ? args.userNotes.trim() + '. ' : '';
-        const prompt = redact(
-          provider,
-          args.prompt ?? `${stylePromptFor(style, dialect)}. ${fallbackNotes}${cleanForSpeech(content).slice(0, 5000)}`,
-        );
-        const negativePrompt = args.negativePrompt?.trim() ? redact(provider, args.negativePrompt.trim()) : undefined;
-        const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
-        const aspectRatio = args.aspectRatio ?? '16:9';
-        const started = performance.now();
-        const requestId = getRequestId() ?? null;
-        let rendered: Awaited<ReturnType<typeof generateImage>>;
-        try {
-          rendered = await generateImage(fetcher, provider, prompt, aspectRatio, signal, negativePrompt);
-          signal.throwIfAborted();
-          diagnostics?.recordMetric({
-            kind: 'image_gen',
-            name: `illustration:${provider.type}`,
-            request_id: requestId,
-            status_code: 200,
-            ok: true,
-            duration_ms: Math.round(performance.now() - started),
-            meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
-          });
-        } catch (error) {
-          const failure = toImageUpstreamApiError(error, provider);
-          const duration_ms = Math.round(performance.now() - started);
-          if (!c.req.raw.signal.aborted) {
-            diagnostics?.recordMetric({
-              kind: 'image_gen',
-              name: `illustration:${provider.type}`,
-              request_id: requestId,
-              status_code: failure.status,
-              ok: false,
-              duration_ms,
-              error_code: failure.code,
-              meta: { provider_type: provider.type, aspect_ratio: aspectRatio },
-            });
-            diagnostics?.recordEvent({
-              level: 'error',
-              source: 'server_upstream',
-              request_id: requestId,
-              code: failure.code,
-              message: failure.message,
-              route: c.req.path,
-              method: c.req.method,
-              status_code: failure.status,
-              duration_ms,
-              context: { ...imageUpstreamContext(error, provider), aspect_ratio: aspectRatio },
-            });
-          }
-          throw failure;
-        }
-        const latest = chats.getMessage(chat.id, message.id);
-        if (!latest || JSON.stringify(latest.swipes) !== JSON.stringify(message.swipes)
-          || (latest.swipes[index] ?? latest.content) !== content) {
-          throw new ApiError(409, 'SWIPE_CHANGED', 'The selected message version changed during generation');
-        }
-        const id = nanoid();
-        asset = saveIllustration(assetRoot, chat.id, id, rendered.ext, rendered.bytes);
-        return c.json(chats.illustrations.insert({
-          id, chat_id: chat.id, message_id: message.id, swipe_index: index, asset_path: asset, prompt_used: prompt,
-          style, model: redact(provider, provider.default_model), provider_name: redact(provider, provider.name), created_at: new Date().toISOString(),
-        }), 201);
-      } catch (error) {
-        if (asset) removeIllustrationFiles(assetRoot, [asset]);
-        throw error;
-      } finally { generating.delete(key); }
+      return c.json(await generate(c.req.param('chatId'), c.req.param('messageId'), args, c.req.raw.signal), 201);
     })
     .delete('/:chatId/illustrations/:illustrationId', (c) => {
       const { chatId, illustrationId } = c.req.param();

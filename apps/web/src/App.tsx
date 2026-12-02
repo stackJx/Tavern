@@ -1,3 +1,4 @@
+import { connectImageJobs } from './stores/image-jobs.store';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast, Toaster } from 'sonner';
 import type { Chat } from '@tavern/shared';
@@ -36,6 +37,8 @@ const views = {
 document.documentElement.dataset.theme = initialTheme;
 
 export function App() {
+  const account = useAccount(state=>state.account);
+  useEffect(()=>{if(account && account.user?.role !== 'player') return connectImageJobs();},[account?.mode,account?.user?.id,account?.user?.role]);
   const { view, recordId, theme, collapsed, leftOpen, setLeft, setInspector, systemSettings } = useUI();
   const player = usePlayer();
   const inspector = useUI((state) => state.inspector);

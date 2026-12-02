@@ -1,3 +1,4 @@
+import { useArtCompletion } from '../illustrations/use-art-completion';
 import type { AiCreatorSession, AiCreatorSessionDetail, AiCreatorTurn, CreatorLockableField } from '@tavern/shared';
 import { FolderOpen, History, Plus, Send, Sparkles, Square, Trash2 } from 'lucide-react';
 import { Tabs as RadixTabs } from 'radix-ui';
@@ -47,6 +48,10 @@ export default function AiCreatorModal(props: Props) {
   const [manageDrafts, setManageDrafts] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<AiCreatorSession>();
   const working = useRef<AiCreatorSessionDetail>(undefined);
+  useArtCompletion('creator_art',session?.id,async alive=>{
+    const updated=await aiCreatorApi.get(session!.id);
+    if(alive() && working.current?.id===updated.id) adopt({...working.current,draft_art_path:updated.draft_art_path});
+  });
   const revision = useRef(0);
   const savedRevision = useRef(0);
   const pending = useRef<ReturnType<typeof setTimeout>>(undefined);

@@ -1,14 +1,13 @@
 import { ART_STYLE_OPTIONS } from '@tavern/shared';
-import type { ChatDetail, GenerateIllustrationRequest, ImagePromptDialect, Message, MessageIllustration } from '@tavern/shared';
+import type { ChatDetail, GenerateIllustrationRequest, ImageJob, ImagePromptDialect, Message, MessageIllustration } from '@tavern/shared';
 import { Copy, Download, Image, ImagePlus, LoaderCircle, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { assetUrl } from '../../api/client';
 import { imageApi } from '../../api/illustrations';
-import { copyText, useAction } from '../../lib/actions';
+import { copyText, reportError, useAction } from '../../lib/actions';
 import { useCatalog } from '../../stores/catalog.store';
 import { useChat } from '../../stores/chat.store';
-import { illustrationJobKey, useIllustrationJobs } from '../../stores/illustration-jobs.store';
-import type { IllustrationJob } from '../../stores/illustration-jobs.store';
+import { activeImageJob, latestJob, useImageJobs } from '../../stores/image-jobs.store';
 import { Field } from '../Field';
 import { Badge, Button, ConfirmDialog, Dialog, Input, Select, Textarea, Tooltip, buttonClass } from '../ui';
 import { PreviewImage } from './ArtPreview';
@@ -47,17 +46,17 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
     <form className="stack" onSubmit={(event) => {
       event.preventDefault();
       if (busy) return;
-      const started = useIllustrationJobs.getState().startJob({
-        chatId: chat.id,
-        messageId: message.id,
-        autoPrompt: canDescribe,
-        request: {
+      void useImageJobs.getState().enqueue({
+        kind: 'chat_illustration',
+        chat_id: chat.id,
+        message_id: message.id,
+        auto_prompt: autoPrompt,
+        args: {
           ...base,
           prompt: manual ? prompt.trim() || undefined : undefined,
           negativePrompt: manual ? negativePrompt.trim() || undefined : undefined,
         },
-      });
-      if (started) close();
+      }).then(close).catch(reportError);
     }}>
       <div className="field-grid single-phone">
         <Field label="生图服务">{(id) => <Select id={id} label="生图服务" value={providerId} options={list.map(({ id, name }) => ({ value: id, label: name }))}
@@ -82,7 +81,7 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
             onChange={(event) => setUserNotes(event.target.value)} />}</Field>
       </>}
       {manual && <>
-        <Field label="画面描述" hint={canDescribe ? '可先预览并修改 AI 提炼的描述。留空时自动提炼。' : '留空时使用当前消息正文。'}>{(id) =>
+        <Field label="画面描述" hint="留空时使用当前消息正文。">{(id) =>
           <Textarea id={id} rows={5} maxLength={8000} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} />}</Field>
         {showNegative && <Field label="负向提示词">{(id) =>
           <Textarea id={id} rows={2} maxLength={2000} value={negativePrompt} disabled={busy} onChange={(event) => setNegativePrompt(event.target.value)} />}</Field>}
@@ -109,10 +108,10 @@ function Generate({ chat, message, regenerate, close }: { chat: ChatDetail; mess
   </Dialog>;
 }
 
-function JobProgress({ job, compact }: { job: IllustrationJob; compact?: boolean }) {
-  const elapsed = useElapsedSeconds(job.startedAt);
-  const phase = job.phase === 'prompt' ? '① 正在提炼画面…' : '② 正在绘制插画…';
-  const cancel = () => useIllustrationJobs.getState().cancelJob(job.key);
+function JobProgress({ job, compact }: { job: ImageJob; compact?: boolean }) {
+  const elapsed = useElapsedSeconds(Date.parse(job.started_at ?? job.created_at));
+  const phase = job.status === 'queued' ? '排队中…' : job.status === 'prompting' ? '① 正在提炼画面…' : '② 正在绘制插画…';
+  const cancel = () => void useImageJobs.getState().cancel(job.id).catch(reportError);
   if (compact) return <Tooltip label={`${phase} ${elapsed}s，点击取消`}>
     <Button variant="ghost" size="icon" aria-label={`${phase} 点击取消`} onClick={cancel}>
       <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -134,8 +133,8 @@ export function IllustrationControls({ chat, message, thumbnails = false }: { ch
   const patch = useChat((state) => state.patch);
   const load = useChat((state) => state.load);
   const locked = useChat((state) => state.generation?.id === chat.id);
-  const key = illustrationJobKey(chat.id, message.id, message.active_swipe_index);
-  const job = useIllustrationJobs((state) => state.jobs[key]);
+  const key = `chat:${chat.id}:${message.id}:${message.active_swipe_index}`;
+  const job = useImageJobs(state=>latestJob(state.jobs,job=>job.dedupe_key===key && activeImageJob(job)));
   const [opened, setOpened] = useState<MessageIllustration>();
   const [refineText, setRefineText] = useState('');
   const [generator, setGenerator] = useState<true | MessageIllustration>();
@@ -165,19 +164,19 @@ export function IllustrationControls({ chat, message, thumbnails = false }: { ch
           event.preventDefault();
           const instruction = refineText.trim();
           if (!instruction) return;
-          const started = useIllustrationJobs.getState().startJob({
-            chatId: chat.id,
-            messageId: message.id,
-            autoPrompt: true,
-            request: {
+          void useImageJobs.getState().enqueue({
+            kind: 'chat_illustration',
+            chat_id: chat.id,
+            message_id: message.id,
+            auto_prompt: true,
+            args: {
               swipeIndex: opened.swipe_index,
               style: opened.style,
               aspectRatio: '16:9',
               basePrompt: opened.prompt_used,
               refineInstruction: instruction,
             },
-          });
-          if (started) { setRefineText(''); setOpened(undefined); }
+          }).then(()=>{setRefineText(''); setOpened(undefined);}).catch(reportError);
         }}>
           <Input aria-label="一句话微调重画" maxLength={500} value={refineText}
             placeholder="一句话微调（例如：镜头拉近一点、改成雨夜冷色调）"

@@ -1,3 +1,4 @@
+import { activeImageJob, latestJob, useImageJobs } from '../../stores/image-jobs.store';
 import type {
   AiCreatorSession, ArtAspectRatio, ArtStyle, CharacterArtTarget, ImagePromptDialect, LorebookWithEntries, WorldArtTarget,
 } from '@tavern/shared';
@@ -34,14 +35,24 @@ const framing = (target: CharacterArtTarget | WorldArtTarget) =>
 export default function ArtGeneratorModal({ close, ...context }: ArtContext & { close: () => void }) {
   const providers = useCatalog((state) => state.imageProviders);
   const refresh = useCatalog((state) => state.refresh);
+  const [restored] = useState(() => {
+    if (context.mode === 'creator') return;
+    const recent = latestJob(useImageJobs.getState().jobs, item => {
+      const args = item.request.args as { target?: string; entry_id?: string } | undefined;
+      return item.kind === (context.mode === 'character' ? 'character_art' : 'world_art') && item.target_id === context.id
+        && (!context.target || args?.target === context.target)
+        && (context.mode !== 'world' || !context.entryId || args?.entry_id === context.entryId);
+    });
+    return recent?.request.args as {target?: CharacterArtTarget | WorldArtTarget; expression_name?: string; entry_id?: string} | undefined;
+  });
   const [target, setTarget] = useState<CharacterArtTarget | WorldArtTarget>(
-    context.mode === 'character' ? context.target ?? 'avatar' : context.mode === 'world' ? context.target ?? 'cover'
+    context.mode === 'character' ? context.target ?? restored?.target ?? 'avatar' : context.mode === 'world' ? context.target ?? restored?.target ?? 'cover'
       : context.session.kind === 'character' ? 'avatar' : 'cover');
   const [ratio, setRatio] = useState<ArtAspectRatio>(() => framing(target));
   const [style, setStyle] = useState<ArtStyle>('anime');
   const [provider, setProvider] = useState('');
-  const [entry, setEntry] = useState(context.mode === 'world' ? context.entryId ?? '' : '');
-  const [expression, setExpression] = useState('');
+  const [entry, setEntry] = useState(context.mode === 'world' ? context.entryId ?? restored?.entry_id ?? '' : '');
+  const [expression, setExpression] = useState(restored?.expression_name ?? '');
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -52,9 +63,41 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
   const [generatedAnchor, setGeneratedAnchor] = useState('');
   const [anchorSaved, setAnchorSaved] = useState(false);
   const anchorAction = useAction();
-  const [status, setStatus] = useState<'prompt' | 'image'>();
-  const [imageRequest, setImageRequest] = useState<{ startedAt: number; previous: string }>();
-  const elapsed = useElapsedSeconds(status === 'image' ? imageRequest?.startedAt : undefined);
+  const [submitting, setSubmitting] = useState<'prompt' | 'image'>();
+  const targetId = context.mode === 'creator' ? context.session.id : context.id;
+  const jobKey = context.mode === 'creator' ? 'creator:' + targetId
+    : context.mode === 'world' ? `world:${targetId}:${target}:${target === 'entry' ? entry : ''}`
+      : `character:${targetId}:${target}:${target === 'expression' ? expression.trim() : ''}`;
+  const job = useImageJobs(state => latestJob(state.jobs, item => item.dedupe_key === jobKey));
+  const running = job && activeImageJob(job);
+  const status = running ? 'image' : submitting;
+  const elapsed = useElapsedSeconds(running ? Date.parse(job.started_at ?? job.created_at) : undefined);
+  const progress = job?.status === 'queued' ? '排队中' : job?.status === 'prompting' ? '正在提炼画面' : '正在绘制图片';
+  const delivered = useRef('');
+  const host = useRef(context);
+  host.current = context;
+  useEffect(() => {
+    if (!job?.result || job.status !== 'succeeded' || delivered.current === job.id) return;
+    delivered.current = job.id;
+    const result = job.result;
+    setPreview(result.asset_path); setPrompt(result.prompt); setNegativePrompt(result.negative_prompt ?? '');
+    setDialect(result.dialect); setFallback(Boolean(result.fallback)); setAnchorSaved(false);
+    setGeneratedAnchor(context.mode === 'character' && target !== 'expression'
+      ? result.extracted_anchor || result.prompt.slice(0, visualAnchorMaxLength) : '');
+    let live = true;
+    const owner = host.current;
+    async function reload() {
+      if (owner.mode === 'character' && owner.onGenerated) {
+        const card = await charactersApi.get(owner.id); if (live) await owner.onGenerated(card);
+      } else if (owner.mode === 'world' && owner.onGenerated) {
+        const book = await lorebooksApi.get(owner.id); if (live) await owner.onGenerated(book);
+      } else if (owner.mode === 'creator') {
+        const session = await aiCreatorApi.get(owner.session.id); if (live) await owner.onGenerated(session);
+      }
+    }
+    void reload().catch(reportError);
+    return () => { live = false; delivered.current = ''; };
+  }, [job?.id, job?.status, context.mode, target]);
   const [settings, setSettings] = useState(false);
   const active = useRef<AbortController>(undefined);
   useEffect(() => { void refresh('imageProviders'); }, [refresh]);
@@ -79,8 +122,7 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
     if (active.current || anchorAction.busy || !valid) return;
     const controller = new AbortController();
     active.current = controller;
-    if (kind === 'image') setImageRequest({ startedAt: Date.now(), previous: preview });
-    setStatus(kind);
+    setSubmitting(kind);
     const signal = controller.signal;
     const world = { target: target as WorldArtTarget, entry_id: target === 'entry' ? entry : undefined, title: title.trim() || undefined };
     const character = { target: target as CharacterArtTarget, expression_name: target === 'expression' ? expression.trim() : undefined };
@@ -89,7 +131,7 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
       const describe = () => context.mode === 'character' ? charactersApi.artPrompt(context.id, { ...character, ...brief }, signal)
         : context.mode === 'world' ? lorebooksApi.artPrompt(context.id, { ...world, ...brief }, signal)
           : aiCreatorApi.artPrompt(context.session.id, brief, signal);
-      const prepared = kind === 'prompt' || (!prompt.trim() && notes.trim()) ? await describe() : undefined;
+      const prepared = kind === 'prompt' ? await describe() : undefined;
       if (prepared) {
         setPrompt(prepared.prompt);
         setFallback(prepared.fallback);
@@ -109,48 +151,21 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
         prompt: prepared?.prompt || prompt.trim() || undefined,
         negative_prompt: (prepared?.negative_prompt ?? negativePrompt.trim()) || undefined,
       };
-      const usedFallback = prepared?.fallback ?? fallback;
-      if (context.mode === 'character') {
-        const result = await charactersApi.generateArt(context.id, { ...generate, ...character, set_as_avatar: asAvatar }, signal);
-        setPreview(result.asset.asset_path);
-        setPrompt(result.asset.prompt);
-        if (result.dialect) setDialect(result.dialect);
-        if (result.negative_prompt !== undefined) setNegativePrompt(result.negative_prompt);
-        if (target === 'avatar' || target === 'portrait') {
-          setGeneratedAnchor((prev) => result.extracted_anchor || prev || result.asset.prompt.trim().slice(0, visualAnchorMaxLength));
-        } else {
-          setGeneratedAnchor('');
-        }
-        setAnchorSaved(false);
-        setFallback(result.fallback || usedFallback);
-        await context.onGenerated?.(result.character);
-        await refresh('characters');
-      } else if (context.mode === 'world') {
-        const result = await lorebooksApi.generateArt(context.id, { ...generate, ...world }, signal);
-        setPreview(result.asset_path);
-        setPrompt(result.prompt);
-        if (result.dialect) setDialect(result.dialect);
-        if (result.negative_prompt !== undefined) setNegativePrompt(result.negative_prompt);
-        setFallback(result.fallback || usedFallback);
-        await context.onGenerated?.(result.lorebook);
-        await refresh('lorebooks', 'chats');
-      } else {
-        const result = await aiCreatorApi.generateArt(context.session.id, generate, signal);
-        setPreview(result.asset_path);
-        setPrompt(result.prompt);
-        setFallback(result.fallback || usedFallback);
-        await context.onGenerated(result.session);
-      }
+      await useImageJobs.getState().enqueue(context.mode === 'character'
+        ? {kind:'character_art', character_id:context.id, args:{...generate,...character,set_as_avatar:asAvatar}}
+        : context.mode === 'world' ? {kind:'world_art', lorebook_id:context.id, args:{...generate,...world}}
+          : {kind:'creator_art', session_id:context.session.id, args:generate});
     } catch (error) { if (!signal.aborted) reportError(error); }
-    finally { active.current = undefined; setStatus(undefined); }
+    finally { active.current = undefined; setSubmitting(undefined); }
   }
 
   const nextImage = context.mode === 'creator' ? '替换草稿配图' : saveBehavior[target];
 
   return <>
-    <Dialog open title="AI 生图" onOpenChange={(open) => { if (!open && !status && !anchorAction.busy) close(); }} className="art-dialog"
+    <Dialog open title="AI 生图" onOpenChange={(open) => { if (!open && !anchorAction.busy) close(); }} className="art-dialog"
       footer={!!providers?.length && <>
-        {status ? <Button onClick={() => active.current?.abort()}><Square />取消生成</Button>
+        {status ? <>{status === 'image' && <Button onClick={close}>后台继续</Button>}
+          <Button disabled={status === 'image' && !running} onClick={() => running ? void useImageJobs.getState().cancel(job.id).catch(reportError) : active.current?.abort()}><Square />取消生成</Button></>
           : <><Button disabled={!valid || anchorAction.busy} onClick={() => void request('prompt')}><Sparkles />AI 润色提示词</Button>
             <Button variant="primary" disabled={!valid || anchorAction.busy} onClick={() => void request('image')}><ImagePlus />{preview ? '再生成一张' : '开始生图'}</Button>
             {preview && <Button disabled={anchorAction.busy} onClick={close}>完成</Button>}</>}
@@ -199,11 +214,11 @@ export default function ArtGeneratorModal({ close, ...context }: ArtContext & { 
             <div className="art-preview">
               {preview ? <PreviewImage key={preview} path={preview} alt="生成结果" />
                 : <div className="art-placeholder"><ImagePlus size={24} aria-hidden="true" />
-                  <p>{status === 'image' ? '正在生成图片（' + elapsed + 's）…'
+                  <p>{status === 'image' ? progress + '（' + elapsed + 's）…'
                     : status === 'prompt' ? '正在准备提示词…' : '生成结果将在这里显示'}</p>
                 </div>}
-              {preview && status === 'image' && imageRequest?.previous === preview && <div className="art-generating-overlay">
-                正在生成新图片（{elapsed}s）…
+              {preview && status === 'image' && <div className="art-generating-overlay">
+                {progress}（{elapsed}s）…
               </div>}
             </div>
             {preview && <p className="muted text-sm" role="status">
