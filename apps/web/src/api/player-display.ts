@@ -1,4 +1,4 @@
-import { pacingConfigSchema, visualConfigSchema } from '@tavern/shared';
+import { characterVoiceConfigSchema, pacingConfigSchema, visualConfigSchema } from '@tavern/shared';
 import type { Character, ChatDetail, PlayerCharacter, PublicProvider } from '@tavern/shared';
 
 // UI defaults for the shared transcript components. The player wire DTO remains
@@ -7,7 +7,7 @@ export function playerCard(card: PlayerCharacter): Character {
   return {
     ...card, description: '', personality: '', scenario: '', mes_example: '', system_prompt: '',
     post_history_instructions: '', embedded_lorebook_id: null, extensions: {}, hide_reasoning_for_players: true,
-    voice_config: { enabled: false, tts_provider_id: null, voice_id: '', model: '', speed: 1, speak_mode: 'all' },
+    voice_config: { ...characterVoiceConfigSchema.parse({}), enabled: false },
     state_config: { mode: 'none', fields: [], update_instruction: '', sandbox_html: '', hide_state_block: true, hud_position: 'top' },
   };
 }

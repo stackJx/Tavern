@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, ut
 import { join } from 'node:path';
 
 export const maxTtsCacheBytes = 100 * 1024 * 1024;
-export function speechCacheKey(providerId: string, model: string, voice: string, speed: number, text: string) {
-  return createHash('sha256').update(JSON.stringify([providerId, model, voice, speed, text])).digest('hex');
+export function speechCacheKey(providerId: string, model: string, voice: string, speed: number, text: string, instructions = '') {
+  return createHash('sha256').update(JSON.stringify([providerId, model, voice, speed, text, instructions])).digest('hex');
 }
 
 export function audioCache(dir: string, ceiling = maxTtsCacheBytes) {

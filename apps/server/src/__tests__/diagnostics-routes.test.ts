@@ -334,7 +334,7 @@ test('image generation and TTS upstream routes record image_gen / llm_upstream m
     expect(charArtOk.status).toBe(201);
     const ttsOk = await app.request('/api/tts/synthesize', {
       method: 'POST',
-      body: JSON.stringify({ providerId: ttsProvider.id, text: 'Hello audio test.' }),
+      body: JSON.stringify({ providerId: ttsProvider.id, text: '“Hello audio test.”' }),
     });
     expect(ttsOk.status).toBe(200);
 

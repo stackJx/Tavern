@@ -32,10 +32,11 @@ function SpeechButton({ chat, message }: { chat: ChatDetail; message: Message })
   const key = chat.id + ':theater:' + message.id + ':' + message.active_swipe_index + ':' + message.updated_at;
   const status = useSpeech((state) => state.key === key ? state.status : undefined);
   useEffect(() => () => useSpeech.getState().stop(key), [key]);
-  const label = status === 'ready' ? '播放语音' : status ? '停止朗读' : '朗读台词';
+  const speakMode = config?.speak_mode ?? 'dialogue_only';
+  const label = status === 'ready' ? '播放语音' : status ? '停止朗读' : speakMode === 'all' ? '朗读全文' : '朗读台词';
   if (!provider || !message.content.trim()) return null;
   return <Tooltip label={label}><Button size="icon" variant="ghost" aria-label={label} onClick={() => void useSpeech.getState().play(key, {
-    chatId: chat.id, messageId: message.id, text: message.content.slice(0, 8000), speak_mode: config?.speak_mode ?? 'all', provider, config,
+    chatId: chat.id, messageId: message.id, text: message.content.slice(0, 8000), speak_mode: speakMode, provider, config,
   })}>{status && status !== 'ready' ? <Square /> : <Volume2 />}</Button></Tooltip>;
 }
 

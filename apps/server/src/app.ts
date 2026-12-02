@@ -170,7 +170,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
   app.route('/api/vault', vaultRoutes(repos, vault));
   app.route('/api/settings/embedding', embeddingRoutes(vault));
   app.route('/api/image-providers', imageProviderRoutes(repos, fetcher ?? fetch, diagnostics));
-  app.route('/api/tts', ttsRoutes(repos, join(dataDir, 'cache', 'tts'), fetcher, diagnostics));
+  app.route('/api/tts', ttsRoutes(repos, join(dataDir, 'cache', 'tts'), fetcher, diagnostics, adapters));
   if (cloud && session && quota) {
     app.route('/api/auth', cloudAuthRoutes(cloud, session, quota, config.trustProxy));
     app.route('/api/admin', adminRoutes(cloud, quota));

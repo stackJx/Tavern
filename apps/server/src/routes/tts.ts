@@ -1,10 +1,14 @@
-import { ttsProviderInputSchema, ttsSynthesizeRequestSchema } from '@tavern/shared';
+import { supportsTtsInstructions, ttsProviderInputSchema, ttsSynthesizeRequestSchema } from '@tavern/shared';
 import { Hono } from 'hono';
 import { getRequestId } from '../core/diagnostics/context.js';
 import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import type { Fetch } from '../core/providers/adapter.js';
-import { cleanForSpeech, normalizeVoice, publicTtsProvider, requestAudio, ttsDefaults } from '../core/tts/index.js';
+import type { createAdapters } from '../core/providers/index.js';
+import { resolvePathState } from '../core/state/index.js';
+import { cleanForSpeech, detectAndNormalizeAudio, normalizeVoice, publicTtsProvider, requestAudio, ttsDefaults } from '../core/tts/index.js';
 import { audioCache, speechCacheKey } from '../core/tts/cache.js';
+import { resolveSpeechEmotion } from '../core/tts/emotion.js';
+import type { EmotionResolution } from '../core/tts/emotion.js';
 import type { Repositories } from '../db/repositories/index.js';
 import { ApiError, parse, readJson, readObject, requireFound } from './http.js';
 
@@ -16,20 +20,33 @@ function providerUrl(raw: string, fallback: string) {
   } catch { throw new ApiError(400, 'INVALID_TTS_URL', 'Provide a valid HTTP or HTTPS TTS base URL'); }
 }
 
-export function ttsRoutes(repos: Repositories, cacheDir: string, fetcher: Fetch = fetch, diagnostics?: DiagnosticsService) {
+export function ttsRoutes(
+  repos: Repositories, cacheDir: string, fetcher: Fetch = fetch, diagnostics?: DiagnosticsService,
+  adapters?: ReturnType<typeof createAdapters>,
+) {
   const providers = repos.ttsProviders;
   const read = (id: string) => requireFound(providers.get(id), 'TTS provider');
   const cached = audioCache(cacheDir);
-  const audio = (bytes: Buffer, hit: boolean) => new Response(new Uint8Array(bytes), {
-    headers: { 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff', 'X-TTS-Cache': hit ? 'HIT' : 'MISS', 'Cache-Control': 'no-store' },
-  });
-  const generate = async (provider: ReturnType<typeof read>, text: string, model: string, chosenVoice: string, speed: number, signal: AbortSignal) => {
+  const audio = ({ bytes, contentType }: ReturnType<typeof detectAndNormalizeAudio>, hit: boolean, emotion?: EmotionResolution) =>
+    new Response(new Uint8Array(bytes), {
+      headers: {
+        'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff', 'X-TTS-Cache': hit ? 'HIT' : 'MISS', 'Cache-Control': 'no-store',
+        'X-TTS-Emotion-Source': emotion?.source ?? 'none',
+        ...(emotion?.emotionLabel && { 'X-TTS-Emotion': encodeURIComponent(emotion.emotionLabel) }),
+      },
+    });
+  const generate = async (
+    provider: ReturnType<typeof read>, text: string, model: string, chosenVoice: string, speed: number, signal: AbortSignal,
+    emotion?: EmotionResolution,
+  ) => {
     const voice = normalizeVoice(provider, model, chosenVoice);
     const started = performance.now();
     const requestId = getRequestId() ?? null;
     try {
-      const result = await cached(speechCacheKey(provider.id, model, voice, speed, text), () =>
-        requestAudio(fetcher, provider, model, voice, speed, text, AbortSignal.any([signal, AbortSignal.timeout(60_000)])));
+      const result = await cached(speechCacheKey(provider.id, model, voice, speed, text, emotion?.instructions), async () =>
+        (await requestAudio(fetcher, provider, model, voice, speed, text,
+          AbortSignal.any([signal, AbortSignal.timeout(60_000)]), emotion?.instructions)).bytes);
+      const normalized = detectAndNormalizeAudio(result.bytes);
       diagnostics?.recordMetric({
         kind: 'llm_upstream',
         name: `tts.synthesize:${provider.type}`,
@@ -39,7 +56,7 @@ export function ttsRoutes(repos: Repositories, cacheDir: string, fetcher: Fetch 
         duration_ms: Math.round(performance.now() - started),
         meta: { provider_type: provider.type, cache_hit: result.hit },
       });
-      return audio(result.bytes, result.hit);
+      return audio(normalized, result.hit, emotion);
     } catch (error) {
       const duration_ms = Math.round(performance.now() - started);
       if (!signal.aborted) {
@@ -117,9 +134,11 @@ export function ttsRoutes(repos: Repositories, cacheDir: string, fetcher: Fetch 
       const started = performance.now();
       const requestId = getRequestId() ?? null;
       try {
-        const bytes = await requestAudio(fetcher, provider, provider.default_model,
-          normalizeVoice(provider, provider.default_model, provider.default_voice), 1, '欢迎来到 AI 酒馆。', c.req.raw.signal.aborted
-            ? c.req.raw.signal : AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(30_000)]));
+        const sample = cleanForSpeech('“欢迎来到 AI 酒馆，今晚想听点什么故事？”', 'dialogue_only');
+        const result = await requestAudio(fetcher, provider, provider.default_model,
+          normalizeVoice(provider, provider.default_model, provider.default_voice), 1, sample,
+          AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(30_000)]),
+          supportsTtsInstructions(provider.default_model) ? '语气自然亲切、略带笑意' : undefined);
         diagnostics?.recordMetric({
           kind: 'llm_upstream',
           name: `tts.test:${provider.type}`,
@@ -129,7 +148,7 @@ export function ttsRoutes(repos: Repositories, cacheDir: string, fetcher: Fetch 
           duration_ms: Math.round(performance.now() - started),
           meta: { provider_type: provider.type },
         });
-        return audio(bytes, false);
+        return audio(result, false);
       } catch (error) {
         const duration_ms = Math.round(performance.now() - started);
         if (!c.req.raw.signal.aborted) {
@@ -166,18 +185,41 @@ export function ttsRoutes(repos: Repositories, cacheDir: string, fetcher: Fetch 
       if (input.messageId && !chat) throw new ApiError(400, 'CHAT_REQUIRED', 'Provide the conversation ID with a message ID');
       const message = chat && input.messageId ? requireFound(repos.chats.getMessage(chat.id, input.messageId), 'Message') : undefined;
       const characterId = message ? message.speaker_character_id ?? chat?.character_id : input.characterId ?? chat?.character_id;
-      const voiceConfig = characterId && repos.characters.get(characterId)?.voice_config || undefined;
+      const voiceConfig = characterId ? requireFound(repos.characters.get(characterId), 'Character').voice_config : undefined;
       if (voiceConfig?.enabled === false) throw new ApiError(409, 'VOICE_DISABLED', 'This character has disabled speech');
-      const text = cleanForSpeech(input.text, input.speak_mode ?? voiceConfig?.speak_mode);
-      if (!text) throw new ApiError(400, 'EMPTY_SPEECH_TEXT', 'There is no text to read');
+      const speakMode = input.speak_mode ?? voiceConfig?.speak_mode ?? 'dialogue_only';
+      const text = cleanForSpeech(input.text, speakMode);
+      if (!text) throw new ApiError(400, 'EMPTY_SPEECH_TEXT',
+        speakMode === 'dialogue_only' ? 'No spoken dialogue found in this message' : 'There is no text to read');
       const bound = voiceConfig?.tts_provider_id ? providers.get(voiceConfig.tts_provider_id) : undefined;
       const provider = input.providerId ? read(input.providerId) : bound ?? providers.getDefault();
       if (!provider) throw new ApiError(409, 'TTS_PROVIDER_REQUIRED', 'Configure a TTS provider first');
       const voiceOverrides = !voiceConfig?.tts_provider_id || voiceConfig.tts_provider_id === provider.id ? voiceConfig : undefined;
-      const model = voiceOverrides?.model || provider.default_model;
+      const model = voiceOverrides?.model.trim() || provider.default_model;
       const voice = input.voice || voiceOverrides?.voice_id || provider.default_voice;
       const speed = input.speed ?? voiceConfig?.speed ?? 1;
       if (provider.type === 'browser') return c.json({ browser: true, text, voice, speed });
-      return generate(provider, text, model, voice, speed, c.req.raw.signal);
+      const signal = c.req.raw.signal;
+      if (provider.type === 'fish_audio' || !supportsTtsInstructions(model)) {
+        return generate(provider, text, model, voice, speed, signal);
+      }
+      const getState = repos.chats.states.get;
+      const snapshot = chat && message
+        ? getState(message.id, message.active_swipe_index)
+          ?? resolvePathState(repos.chats.tree(chat.id).pathTo(message.parent_id), getState)
+        : undefined;
+      const mode = input.emotion_mode ?? voiceConfig?.emotion_mode ?? 'auto';
+      const chatProvider = mode === 'llm' && adapters
+        ? (chat?.provider_id ? repos.providers.get(chat.provider_id) : undefined) ?? repos.providers.getDefault()
+        : undefined;
+      const chatModel = chat?.model_override || chatProvider?.default_model;
+      const adapter = chatProvider && adapters?.[chatProvider.type];
+      const emotion = await resolveSpeechEmotion({
+        rawText: input.text, dialogueText: cleanForSpeech(input.text, 'dialogue_only'), characterId: characterId ?? undefined,
+        mode, explicitInstructions: input.instructions, voiceStyle: voiceConfig?.voice_style,
+        stateValues: snapshot?.state, signal,
+        llm: chatProvider && chatModel && adapter ? { provider: chatProvider, model: chatModel, adapter } : undefined,
+      });
+      return generate(provider, text, model, voice, speed, signal, emotion);
     });
 }

@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { QWEN_AUDIO_31_MODEL } from '@tavern/shared';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { createApp } from '../app.js';
 import { cleanForSpeech } from '../core/tts/index.js';
@@ -88,13 +89,14 @@ test('masks TTS credentials, normalizes SiliconFlow voices and reuses identical 
   expect(saved).not.toHaveProperty('api_key');
   const path = '/tts/providers/' + saved.id;
   expect((await json(path, 'PATCH', { name: 'A' })).has_api_key).toBe(true);
-  const first = await request('/tts/synthesize', 'POST', { text: '**你好**' });
-  const second = await request('/tts/synthesize', 'POST', { text: '你好' });
+  const first = await request('/tts/synthesize', 'POST', { text: '“**你好**”', instructions: '请用轻声低语' });
+  const second = await request('/tts/synthesize', 'POST', { text: '“你好”' });
   expect(first.headers.get('X-TTS-Cache')).toBe('MISS');
   expect(second.headers.get('X-TTS-Cache')).toBe('HIT');
   expect(Buffer.from(await second.arrayBuffer())).toEqual(mp3);
   expect(upstream).toHaveLength(1);
   expect(upstream[0].body).toMatchObject({ voice: 'FunAudioLLM/CosyVoice2-0.5B:alex', input: '你好', response_format: 'mp3' });
+  expect(upstream[0].body).not.toHaveProperty('instructions');
   expect(new Headers(upstream[0].init?.headers).get('Authorization')).toBe('Bearer ' + secret);
   const empty = await request('/tts/synthesize', 'POST', { text: '*旁白*', speak_mode: 'dialogue_only' });
   expect(empty.status).toBe(400);
@@ -113,11 +115,121 @@ test('handles Fish Audio, browser speech and rejects non-audio upstream data', a
   expect(upstream[0].body).toMatchObject({ reference_id: 'reference', format: 'mp3', prosody: { speed: 1 } });
   expect(new Headers(upstream[0].init?.headers).get('model')).toBe('s2-pro');
   fetcher = async () => new Response(secret, { headers: { 'Content-Type': 'text/plain' } });
-  expect((await request('/tts/synthesize', 'POST', { text: 'Fish request' })).status).toBe(502);
+  expect((await request('/tts/synthesize', 'POST', { text: '“Fish request”' })).status).toBe(502);
   const browser = await json('/tts/providers', 'POST', { name: 'Local', type: 'browser', is_default: true, api_key: secret });
   expect(browser.has_api_key).toBe(false);
-  expect(await json('/tts/synthesize', 'POST', { text: '**Browser**', speed: 1.2 })).toMatchObject({ browser: true, text: 'Browser', speed: 1.2 });
+  expect(await json('/tts/synthesize', 'POST', { text: '“**Browser**”', speed: 1.2 })).toMatchObject({ browser: true, text: 'Browser', speed: 1.2 });
   expect(upstream).toHaveLength(2);
+});
+
+test('Qwen speaks only dialogue, follows the message swipe state and caches audio by instructions', async () => {
+  await json('/tts/providers', 'POST', {
+    type: 'openai_compatible', name: 'TTS fixture', base_url: 'https://upstream.test',
+    default_model: QWEN_AUDIO_31_MODEL, default_voice: 'longanhuan_v3.1', api_key: secret,
+  });
+  const text = '她转过身。 “我在这里。”';
+  const character = await json('/characters', 'POST', { name: 'Speaker', first_mes: text });
+  expect(character.voice_config).toMatchObject({ speak_mode: 'dialogue_only', emotion_mode: 'auto', voice_style: '' });
+  const chat = await json('/chats', 'POST', { character_id: character.id });
+  const { id: messageId } = chat.messages[0];
+  const { chats } = createRepositories(db);
+  const saveMood = (swipe_index: number, mood: string) => chats.states.save({
+    message_id: messageId, swipe_index, chat_id: chat.id, state: { mood }, delta: {}, errors: [], source: 'auto',
+  });
+  saveMood(0, '悲伤');
+  saveMood(1, '生气');
+  const body = { chatId: chat.id, messageId, text };
+  const empty = await request('/tts/synthesize', 'POST', { ...body, text: '*她转过身*' });
+  expect(empty.status).toBe(400);
+  expect(await empty.json()).toMatchObject({ error: { code: 'EMPTY_SPEECH_TEXT' } });
+  expect(upstream).toHaveLength(0);
+
+  const first = await request('/tts/synthesize', 'POST', body);
+  expect(first.headers.get('X-TTS-Emotion')).toBe(encodeURIComponent('委屈哽咽'));
+  expect(first.headers.get('X-TTS-Emotion-Source')).toBe('heuristic');
+  expect(first.headers.get('X-TTS-Cache')).toBe('MISS');
+  expect(upstream[0].body).toMatchObject({ input: '我在这里。', instructions: expect.stringContaining('哭腔') });
+  expect(new Headers(upstream[0].init?.headers).get('Accept')).toBe('*/*');
+  expect((await request('/tts/synthesize', 'POST', body)).headers.get('X-TTS-Cache')).toBe('HIT');
+
+  chats.appendSwipe(chat.id, chats.getMessage(chat.id, messageId)!, {});
+  chats.updateMessage(chat.id, messageId, text);
+  const angry = await request('/tts/synthesize', 'POST', body);
+  expect(angry.headers.get('X-TTS-Emotion')).toBe(encodeURIComponent('愤怒质问'));
+  expect(angry.headers.get('X-TTS-Cache')).toBe('MISS');
+  expect(upstream[1].body.instructions).toContain('怒意');
+  await request('/tts/synthesize', 'POST', { ...body, speak_mode: 'all', emotion_mode: 'off' });
+  expect(upstream[2].body).toMatchObject({ input: text });
+  expect(upstream[2].body).not.toHaveProperty('instructions');
+  expect(upstream).toHaveLength(3);
+});
+
+test('normalizes streaming WAV audio for provider previews and cached synthesis', async () => {
+  const wav = Buffer.alloc(60);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(0xffffffff, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24);
+  wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('JUNK', 36);
+  wav.writeUInt32LE(1, 40);
+  wav.write('data', 46);
+  wav.writeUInt32LE(0xffffffff, 50);
+  fetcher = async () => new Response(new Uint8Array(wav), { headers: { 'Content-Type': 'audio/x-wav' } });
+  const provider = await json('/tts/providers', 'POST', {
+    type: 'openai_compatible', name: 'WAV fixture', default_model: QWEN_AUDIO_31_MODEL,
+    extra_headers: { aCcEpT: 'audio/wav' }, base_url: 'https://upstream.test',
+  });
+  const preview = await request('/tts/providers/' + provider.id + '/test', 'POST');
+  expect(upstream[0].body.instructions).toBe('语气自然亲切、略带笑意');
+  expect(new Headers(upstream[0].init?.headers).get('Accept')).toBe('audio/wav');
+  for (const response of [preview, await request('/tts/synthesize', 'POST', { text: '“好。”' }),
+    await request('/tts/synthesize', 'POST', { text: '“好。”' })]) {
+    expect(response.headers.get('Content-Type')).toBe('audio/wav');
+    const data = Buffer.from(await response.arrayBuffer());
+    expect(data.readUInt32LE(4)).toBe(52);
+    expect(data.readUInt32LE(50)).toBe(6);
+  }
+  expect(upstream).toHaveLength(2);
+});
+
+test('uses the chat model for optional direction and falls back to the speaking turn’s ancestors for state', async () => {
+  const director = await json('/providers', 'POST', {
+    type: 'openai_compatible', name: 'Director fixture', base_url: 'https://director.test', default_model: 'default-model',
+    api_key: secret,
+  });
+  await json('/tts/providers', 'POST', {
+    type: 'openai_compatible', name: 'Speech fixture', base_url: 'https://upstream.test',
+    default_model: QWEN_AUDIO_31_MODEL, default_voice: 'longanhuan_v3.1', api_key: secret,
+  });
+  const character = await json('/characters', 'POST', {
+    name: 'Speaker', first_mes: '“你好。”', voice_config: { emotion_mode: 'llm' },
+  });
+  const chat = await json('/chats', 'POST', { character_id: character.id, provider_id: director.id, model_override: 'scene-model' });
+  const { chats } = createRepositories(db);
+  const text = '她微微一笑。“回来啦。”';
+  const speaking = chats.addMessage(chat.id, 'assistant', text);
+  const later = chats.addMessage(chat.id, 'assistant', '“再见。”');
+  for (const [messageId, mood] of [[chat.messages[0].id, '温柔'], [later.id, '生气']]) {
+    chats.states.save({ message_id: messageId, swipe_index: 0, chat_id: chat.id, state: { mood }, delta: {}, errors: [], source: 'auto' });
+  }
+  const instructions = '把声音放轻，用平稳舒缓的语气说完这句话。';
+  fetcher = async (url) => new URL(String(url)).hostname === 'director.test'
+    ? sse([JSON.stringify({ emotion: '温柔关切', instructions })])
+    : new Response(new Uint8Array(mp3), { headers: { 'Content-Type': 'audio/mpeg' } });
+  const response = await request('/tts/synthesize', 'POST', { chatId: chat.id, messageId: speaking.id, text });
+  expect(response.headers.get('X-TTS-Emotion-Source')).toBe('llm');
+  const direction = upstream.find(({ url }) => url.pathname.endsWith('/chat/completions'));
+  expect(direction?.body.model).toBe('scene-model');
+  expect(direction?.body.messages).toEqual(expect.arrayContaining([
+    { role: 'user', content: expect.stringContaining('"moods":["温柔"]') },
+  ]));
+  expect(upstream.find(({ url }) => url.pathname.endsWith('/audio/speech'))?.body).toMatchObject({ input: '回来啦。', instructions });
 });
 
 test('coalesces identical synthesis and evicts least recently used files before admitting new data', async () => {

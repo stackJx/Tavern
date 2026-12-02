@@ -58,11 +58,14 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
   const providers = useCatalog((state) => state.ttsProviders);
   const provider = isAssistant ? speechProvider(providers, voiceConfig) : undefined;
   const [mode, setMode] = useState<'all' | 'dialogue_only'>();
-  const speakMode = mode ?? voiceConfig?.speak_mode ?? 'all';
+  const speakMode = mode ?? voiceConfig?.speak_mode ?? 'dialogue_only';
   const speechKey = chat.id + ':' + message.id + ':' + message.active_swipe_index + ':' + message.updated_at;
   const playback = useSpeech((state) => state.key === speechKey ? state.status : undefined);
+  const emotion = useSpeech((state) => state.key === speechKey ? state.emotion : undefined);
   useEffect(() => () => useSpeech.getState().stop(speechKey), [speechKey]);
-  const speechLabel = playback === 'ready' ? '播放语音' : playback ? '停止朗读' : '朗读消息';
+  const speechAction = playback === 'ready' ? '播放语音' : playback ? '停止朗读'
+    : speakMode === 'dialogue_only' ? '朗读台词' : '朗读全文';
+  const speechLabel = playback && emotion ? speechAction + ' · 情绪：' + emotion : speechAction;
 
   function changeGreeting(index: number) {
     void run(() => edit(chat.id, message.id, { greetingIndex: (index + greetingCount) % greetingCount }));

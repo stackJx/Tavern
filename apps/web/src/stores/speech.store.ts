@@ -13,6 +13,7 @@ type Input = TtsSynthesizeRequest & { provider: PublicTtsProvider; config?: Char
 interface Speech {
   key?: string;
   status?: 'loading' | 'playing' | 'ready';
+  emotion?: string;
   stop: (key?: string) => void;
   play: (key: string, input: Input) => Promise<void>;
 }
@@ -35,7 +36,7 @@ export const useSpeech = create<Speech>((set, get) => ({
       browserSpeech = false;
       window.speechSynthesis?.cancel();
     }
-    set({ key: undefined, status: undefined });
+    set({ key: undefined, status: undefined, emotion: undefined });
   },
   async play(key, { provider, config, ...input }) {
     const current = get();
@@ -52,9 +53,10 @@ export const useSpeech = create<Speech>((set, get) => ({
     const controller = new AbortController();
     abort = controller;
     try {
+      const speakMode = input.speak_mode ?? config?.speak_mode ?? 'dialogue_only';
+      const text = cleanForSpeech(input.text, speakMode);
+      if (!text) throw new Error(speakMode === 'dialogue_only' ? '该消息没有可朗读的台词' : '该消息没有可朗读的文本');
       if (provider.type === 'browser') {
-        const text = cleanForSpeech(input.text, input.speak_mode);
-        if (!text) throw new Error('没有可朗读的台词');
         const voiceId = (!config?.tts_provider_id || config.tts_provider_id === provider.id ? config?.voice_id : '') || provider.default_voice;
         const speech = new SpeechSynthesisUtterance(text);
         speech.lang = /[\u3400-\u9fff]/.test(text) ? 'zh-CN' : 'en-US';
@@ -71,9 +73,14 @@ export const useSpeech = create<Speech>((set, get) => ({
         window.speechSynthesis.speak(speech);
         return;
       }
-      const result = await ttsApi.synthesize({ ...input, providerId: provider.id }, controller.signal);
+      const result = await ttsApi.synthesize({ ...input, speak_mode: speakMode, providerId: provider.id }, controller.signal);
       const blob = await result.blob();
       if (controller.signal.aborted) return;
+      const encodedEmotion = result.headers.get('X-TTS-Emotion');
+      if (encodedEmotion) {
+        try { set({ emotion: decodeURIComponent(encodedEmotion) }); }
+        catch { /* Ignore malformed optional response metadata. */ }
+      }
       objectUrl = URL.createObjectURL(blob);
       const player = new Audio(objectUrl);
       audio = player;

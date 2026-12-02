@@ -1,4 +1,4 @@
-import { cleanForSpeech } from '@tavern/shared';
+import { cleanForSpeech, supportsTtsInstructions } from '@tavern/shared';
 import type { PublicTtsProvider, TtsProvider } from '@tavern/shared';
 import { endpoint, fetchUpstream, providerHeaders } from '../providers/adapter.js';
 import type { Fetch } from '../providers/adapter.js';
@@ -24,8 +24,37 @@ export function normalizeVoice(provider: TtsProvider, model: string, voice: stri
   return provider.type === 'siliconflow' && voice && !voice.includes(':') ? model + ':' + voice : voice;
 }
 
+export function detectAndNormalizeAudio(bytes: Buffer): { bytes: Buffer; contentType: 'audio/mpeg' | 'audio/wav' } {
+  if (bytes.length >= 3 && (bytes.subarray(0, 3).toString('ascii') === 'ID3'
+    || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))) {
+    return { bytes, contentType: 'audio/mpeg' };
+  }
+  if (bytes.length >= 44 && bytes.subarray(0, 4).toString('ascii') === 'RIFF'
+    && bytes.subarray(8, 12).toString('ascii') === 'WAVE') {
+    let normalized = bytes;
+    if (bytes.readUInt32LE(4) !== bytes.length - 8) {
+      normalized = Buffer.from(bytes);
+      normalized.writeUInt32LE(bytes.length - 8, 4);
+    }
+    for (let offset = 12; offset + 8 <= bytes.length;) {
+      const size = bytes.readUInt32LE(offset + 4);
+      const remaining = bytes.length - offset - 8;
+      if (bytes.subarray(offset, offset + 4).toString('ascii') === 'data') {
+        if ((size === 0 && remaining > 0) || size > remaining) {
+          if (normalized === bytes) normalized = Buffer.from(bytes);
+          normalized.writeUInt32LE(remaining, offset + 4);
+        }
+        return { bytes: normalized, contentType: 'audio/wav' };
+      }
+      offset += 8 + size + (size % 2);
+    }
+  }
+  throw new Error('Invalid audio payload');
+}
+
 export async function requestAudio(
   fetcher: Fetch, provider: TtsProvider, model: string, voice: string, speed: number, text: string, signal: AbortSignal,
+  instructions?: string,
 ) {
   const fish = provider.type === 'fish_audio';
   const headers = providerHeaders(provider, {
@@ -33,13 +62,15 @@ export async function requestAudio(
     ...(fish && model ? { model } : {}),
   });
   headers.set('Content-Type', 'application/json');
-  headers.set('Accept', 'audio/mpeg');
+  const accept = Object.entries(provider.extra_headers).findLast(([name]) => name.toLowerCase() === 'accept')?.[1];
+  headers.set('Accept', accept ?? '*/*');
   const url = endpoint(provider.base_url, 'v1', fish ? 'tts' : 'audio/speech', ['audio/speech', 'tts']);
   const body = fish ? { text, reference_id: voice || undefined, format: 'mp3', prosody: { speed } }
-    : { model, voice, speed, input: text, response_format: 'mp3' };
+    : { model, voice, speed, input: text, response_format: 'mp3',
+      ...(instructions?.trim() && supportsTtsInstructions(model) ? { instructions: instructions.trim() } : {}) };
   const response = await fetchUpstream(fetcher, url, headers, signal, body);
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  if ((type && !['audio/mpeg', 'audio/mp3', 'application/octet-stream'].includes(type))
+  if ((type && !['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave', 'application/octet-stream'].includes(type))
     || Number(response.headers.get('content-length')) > maxAudioBytes) {
     await response.body?.cancel().catch(() => {});
     throw new Error('Invalid audio response');
@@ -61,9 +92,8 @@ export async function requestAudio(
     }
   } finally { reader.releaseLock(); }
   const bytes = Buffer.concat(chunks, length);
-  if (length < 3 || (bytes.subarray(0, 3).toString() !== 'ID3' && !(bytes[0] === 255 && (bytes[1] & 224) === 224))
-    || (provider.api_key.length >= 8 && bytes.includes(Buffer.from(provider.api_key)))) {
-    throw new Error('Invalid MP3 audio');
+  if (provider.api_key.length >= 8 && bytes.includes(Buffer.from(provider.api_key))) {
+    throw new Error('Invalid audio payload');
   }
-  return bytes;
+  return detectAndNormalizeAudio(bytes);
 }

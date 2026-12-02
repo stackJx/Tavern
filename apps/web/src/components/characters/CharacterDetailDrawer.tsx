@@ -1,5 +1,5 @@
 import { useArtCompletion } from '../illustrations/use-art-completion';
-import { characterStateConfigSchema } from '@tavern/shared';
+import { characterStateConfigSchema, characterVoiceConfigSchema } from '@tavern/shared';
 import { ArrowUpRight, Download, ImagePlus, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -29,7 +29,7 @@ const blank: Draft = {
   system_prompt: '', post_history_instructions: '', mes_example: '', tags: [], bound_lorebook_ids: [],
   creator_notes: '', creator: '', character_version: '', state_config: characterStateConfigSchema.parse({}),
   is_protected: true, is_published: true, hide_reasoning_for_players: true,
-  voice_config: { enabled: true, tts_provider_id: null, voice_id: '', model: '', speed: 1, speak_mode: 'all' },
+  voice_config: characterVoiceConfigSchema.parse({}),
 };
 const basicFields = { description: '角色描述', personality: '性格', scenario: '情景' } as const;
 const promptFields = {

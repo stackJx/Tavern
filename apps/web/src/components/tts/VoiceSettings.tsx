@@ -1,3 +1,4 @@
+import { QWEN_AUDIO_31_MODEL, QWEN_AUDIO_31_VOICES } from '@tavern/shared';
 import type { PublicTtsProvider } from '@tavern/shared';
 import { Headphones, Plus, Trash2, Volume2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -8,6 +9,7 @@ import { useCatalog } from '../../stores/catalog.store';
 import { Field } from '../Field';
 import { ViewHeading } from '../ViewHeading';
 import { Badge, Button, Collapsible, ConfirmDialog, Dialog, Input, Select, Switch } from '../ui';
+import { QwenVoiceChoices } from './QwenVoiceChoices';
 
 const types = { openai_compatible: 'OpenAI 兼容', siliconflow: '硅基流动', fish_audio: 'Fish Audio', browser: '浏览器语音' } as const;
 
@@ -45,9 +47,20 @@ function Editor({ provider, close }: { provider?: PublicTtsProvider; close: () =
         {provider?.has_api_key && <Switch label="清除已保存密钥" checked={clearKey} onChange={(value) => { setClearKey(value); if (value) setKey(''); }} />}
       </>}
       <div className="field-grid single-phone">
-        {!isBrowser && <Field label="默认模型">{(id) => <Input id={id} value={draft.default_model} onChange={(e) => patch({ default_model: e.target.value })} />}</Field>}
-        <Field label="默认音色" hint={isBrowser ? '浏览器的语音名称或 voiceURI，留空由系统选择' : undefined}>{(id) =>
-          <Input id={id} value={draft.default_voice} onChange={(e) => patch({ default_voice: e.target.value })} />}</Field>
+        {!isBrowser && <Field label="默认模型">{(id) => <>
+          <Input id={id} value={draft.default_model} onChange={(e) => patch({ default_model: e.target.value })} />
+          {draft.type === 'openai_compatible' && <div className="toolbar">
+            <Button type="button" size="sm" onClick={() => patch({
+              default_model: QWEN_AUDIO_31_MODEL,
+              ...(!draft.default_voice.trim() && { default_voice: QWEN_AUDIO_31_VOICES[0].id }),
+            })}><span className="break-text">{QWEN_AUDIO_31_MODEL}</span></Button>
+          </div>}
+        </>}</Field>}
+        <Field label="默认音色" hint={isBrowser ? '浏览器的语音名称或 voiceURI，留空由系统选择' : undefined}>{(id) => <>
+          <Input id={id} value={draft.default_voice} onChange={(e) => patch({ default_voice: e.target.value })} />
+          {draft.default_model.trim() === QWEN_AUDIO_31_MODEL && <QwenVoiceChoices voice={draft.default_voice}
+            choose={(default_voice) => patch({ default_voice })} />}
+        </>}</Field>
       </div>
       <Switch label="设为默认服务" checked={draft.is_default} onChange={(is_default) => patch({ is_default })} />
       <div className="toolbar justify-end"><Button onClick={close} disabled={busy}>取消</Button><Button type="submit" variant="primary" loading={busy}>保存语音服务</Button></div>
@@ -73,6 +86,10 @@ export default function VoiceSettings() {
     {providers?.length === 0 && <div className="panel toolbar"><Headphones /><p>添加语音服务后，角色消息将显示朗读按钮。浏览器语音无需 API 密钥。</p></div>}
     {providers?.map((provider) => <div className="panel stack" key={provider.id}>
       <div className="toolbar"><strong className="break-text">{provider.name}</strong><Badge>{types[provider.type]}</Badge>{provider.is_default && <Badge variant="accent">默认</Badge>}</div>
+      {(provider.default_model || provider.default_voice) && <div className="toolbar">
+        {provider.default_model && <Badge>模型 {provider.default_model}</Badge>}
+        {provider.default_voice && <Badge>音色 {provider.default_voice}</Badge>}
+      </div>}
       <div className="toolbar">
         <Button disabled={busy} onClick={() => setOpened(provider)}>编辑</Button>
         <Button disabled={busy} onClick={() => {
