@@ -10,7 +10,8 @@ const path = (id: string) => sessions + '/' + segment(id);
 export const aiCreatorApi = {
   list: (kind: CreatorKind) => json<AiCreatorSession[]>(sessions + '?kind=' + kind),
   create: (input: AiCreatorCreateSessionInput) => json<AiCreatorSession>(sessions, 'POST', input),
-  get: (id: string) => json<AiCreatorSessionDetail>(path(id)),
+  get: (id: string, signal?: AbortSignal) => json<AiCreatorSessionDetail & { generation_active: boolean }>(path(id), 'GET', undefined, signal),
+  generation: (id: string, signal?: AbortSignal) => json<{ active: boolean; cancelling: boolean }>(path(id) + '/generation', 'GET', undefined, signal),
   update: (id: string, input: AiCreatorUpdateSessionInput) => json<AiCreatorSession>(path(id), 'PATCH', input),
   remove: (id: string) => json<{ ok: true }>(path(id), 'DELETE'),
   revert: (id: string, turnId: string) => json<AiCreatorSession>(path(id) + '/revert', 'POST', { turnId }),

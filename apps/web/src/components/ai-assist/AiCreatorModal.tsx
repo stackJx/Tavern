@@ -39,6 +39,8 @@ export default function AiCreatorModal(props: Props) {
   const [attempt, setAttempt] = useState(0);
   const [input, setInput] = useState('');
   const [live, setLive] = useState<LiveTurn>();
+  const [recovering, setRecovering] = useState<string>();
+  const recoveryTurnId = useRef('');
   const [reasoning, setReasoning] = useState<Record<string, string>>({});
   const [highlights, setHighlights] = useState<CreatorLockableField[]>([]);
   const [unseen, setUnseen] = useState(0);
@@ -62,7 +64,7 @@ export default function AiCreatorModal(props: Props) {
   const tabRef = useRef(tab);
   const action = useAction();
   const stop = useAction();
-  const disabled = initializing || action.busy || Boolean(live);
+  const disabled = initializing || action.busy || Boolean(live) || Boolean(recovering);
 
   function remember(value: AiCreatorSession) {
     setRecent((items) => [value, ...items.filter(({ id }) => id !== value.id)]);
@@ -71,8 +73,10 @@ export default function AiCreatorModal(props: Props) {
     working.current = value;
     setSession(value);
   }
-  function choose(value: AiCreatorSessionDetail) {
+  function choose(value: AiCreatorSessionDetail & { generation_active?: boolean }) {
     adopt(value);
+    recoveryTurnId.current = '';
+    setRecovering(value.generation_active ? value.id : undefined);
     setInput('');
     setWarning('');
     setHighlights([]);
@@ -113,6 +117,53 @@ export default function AiCreatorModal(props: Props) {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [live?.text, live?.updating, session?.turns.length, tab]);
 
+  // A failed response does not prove the server job stopped. Reconcile before enabling sends.
+  // Poll only status while busy; fetch history once idle. Never replay a generation automatically.
+  useEffect(() => {
+    if (!recovering) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function reconcile() {
+      try {
+        const status = await aiCreatorApi.generation(recovering!, controller.signal);
+        if (controller.signal.aborted) return;
+        if (status.active) {
+          setWarning(status.cancelling ? '正在停止后台任务，请稍候…' : '连接已中断，后台仍在处理；正在等待结果，你也可以停止任务。');
+        } else {
+          const updated = await aiCreatorApi.get(recovering!, controller.signal);
+          if (controller.signal.aborted || working.current?.id !== recovering) return;
+          // Another tab may have started a new turn between the two reads.
+          if (!updated.generation_active) {
+            const local = working.current;
+            if (!local) return;
+            const unsaved = revision.current !== savedRevision.current;
+            // A save may itself have received 409. Do not overwrite manual edits during recovery.
+            const { title, language, with_lorebook, provider_id, model_override, current_draft, locked_fields } = local;
+            adopt(unsaved ? { ...updated, title, language, with_lorebook, provider_id, model_override,
+              current_draft, locked_fields } as AiCreatorSessionDetail : updated);
+            remember(updated);
+            if (recoveryTurnId.current && updated.turns.some(({ id }) => id === recoveryTurnId.current)) setInput('');
+            setWarning(unsaved ? '后台任务已结束，已同步对话并保留你的未保存修改；请保存后继续。'
+              : '后台任务已结束，已同步最新对话和草案；请查看结果后继续。');
+            setRecovering(undefined);
+            return;
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setWarning('草稿已不存在，请关闭工坊后重新打开。');
+          setRecovering(undefined);
+          return;
+        }
+        setWarning('暂时无法确认后台任务状态，恢复连接后会自动同步；不会重复提交生成。');
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => { void reconcile(); }, 2000);
+    }
+    void reconcile();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [recovering]);
+
   function persist() {
     clearTimeout(pending.current);
     const saving = queue.current.then(async () => {
@@ -148,6 +199,8 @@ export default function AiCreatorModal(props: Props) {
   }
 
   function close() {
+    // Recovery must not trap an offline user in the modal or attempt to save over an active job.
+    if (recovering) { props.close(); return; }
     if (disabled && !initializing) return;
     if (!working.current) { props.close(); return; }
     void action.run(async () => { await persist(); props.close(); });
@@ -178,9 +231,11 @@ export default function AiCreatorModal(props: Props) {
     setWarning('');
     let rationale = '';
     let userTurnId = '';
+    let submitted = false;
     try {
       await persist();
       const value = working.current;
+      submitted = true;
       await aiCreatorApi.stream(value.id, {
         content, current_draft: value.current_draft, locked_fields: value.locked_fields,
         provider_id: value.provider_id, model_override: value.model_override,
@@ -222,7 +277,15 @@ export default function AiCreatorModal(props: Props) {
         }
       });
     } catch (error) {
-      if (!controller.signal.aborted) { setInput(content); reportError(error); }
+      if (!controller.signal.aborted) {
+        setInput(content);
+        reportError(error);
+        if (submitted || (error instanceof ApiError && error.code === 'CREATOR_STREAM_ACTIVE')) {
+          recoveryTurnId.current = userTurnId;
+          setRecovering(working.current?.id);
+          setWarning('连接中断，正在确认后台任务状态…');
+        }
+      }
     } finally {
       active.current = undefined;
       setLive(undefined);
@@ -367,7 +430,12 @@ export default function AiCreatorModal(props: Props) {
                       if (valid) void send();
                     }
                   }} />
-                {live ? <Button aria-label="停止生成" loading={stop.busy} disabled={!live.started}
+                {recovering ? <Button aria-label="停止后台任务" loading={stop.busy}
+                  onClick={() => void stop.run(async () => {
+                    await aiCreatorApi.abort(session.id);
+                    setWarning('正在停止后台任务，请稍候…');
+                  })}><Square />停止后台任务</Button>
+                  : live ? <Button aria-label="停止生成" loading={stop.busy} disabled={!live.started}
                   onClick={() => void stop.run(() => aiCreatorApi.abort(session.id))}><Square />停止</Button>
                   : <Button type="submit" variant="primary" aria-label="发送共创消息" disabled={disabled || !input.trim() || !valid}><Send />发送</Button>}
               </div>

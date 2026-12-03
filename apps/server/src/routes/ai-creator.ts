@@ -19,6 +19,7 @@ import type { ArtPromptOptions } from '../core/image-gen/character-art.js';
 import { buildWorldArtPrompt } from '../core/image-gen/world-art.js';
 import type { Fetch } from '../core/providers/adapter.js';
 import { getRequestId } from '../core/diagnostics/context.js';
+import { startSseHeartbeat } from '../core/sse-heartbeat.js';
 import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { renderArt } from './art-render.js';
 import { detachedAvatar } from './character-art.js';
@@ -206,7 +207,18 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         with_lorebook: input.with_lorebook ?? true, locked_fields: [], current_draft, status: 'draft',
       }), 201);
     })
-    .get('/:id', (c) => c.json(requireFound(aiCreator.detail(c.req.param('id')), 'Creator session')))
+    .get('/:id', (c) => {
+      c.header('Cache-Control', 'no-store');
+      const id = c.req.param('id');
+      return c.json({ ...requireFound(aiCreator.detail(id), 'Creator session'), generation_active: active.has(id) });
+    })
+    .get('/:id/generation', (c) => {
+      c.header('Cache-Control', 'no-store');
+      const id = c.req.param('id');
+      get(id);
+      const controller = active.get(id);
+      return c.json({ active: Boolean(controller), cancelling: controller?.signal.aborted ?? false });
+    })
     .patch('/:id', async (c) => {
       const id = c.req.param('id');
       const { current_draft, ...fields } = parse(aiCreatorUpdateSessionSchema, await readJson(c));
@@ -292,6 +304,8 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         request.addEventListener('abort', disconnect, { once: true });
         stream.onAbort(() => controller.abort());
         if (request.aborted) disconnect();
+        const deadline = AbortSignal.timeout(120_000);
+        const stopHeartbeat = startSseHeartbeat(() => stream.write(': keepalive\n\n'), controller.signal);
         const emit = async <K extends keyof AiCreatorSseEvents>(event: K, data: AiCreatorSseEvents[K]) => {
           if ((event === 'delta' || event === 'reasoning') && ttfbMs === null) {
             ttfbMs = Math.round(performance.now() - streamStarted);
@@ -300,10 +314,14 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         };
         try {
           await emit('start', { userTurnId, assistantTurnId });
+          const generationSignal = AbortSignal.any([controller.signal, deadline]);
           const result = await coCreate({
             adapter: adapters[provider.type], provider, model, session, history, input: content, controller,
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]), emit,
+            signal: generationSignal, emit,
           });
+          // A best-effort repair may return a warning after swallowing its deadline error.
+          // User cancellation can save partial prose, but an expired deadline must not apply a patch.
+          if (!controller.signal.aborted) generationSignal.throwIfAborted();
           const merged = result.patch && !controller.signal.aborted
             ? mergeDraftPatch(session.current_draft, result.patch, session.locked_fields, session.with_lorebook)
             : { draft: session.current_draft, changedFields: [] };
@@ -316,30 +334,33 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         } catch (error) {
           if (!controller.signal.aborted) {
             streamOk = false;
-            streamErrorCode = 'AI_ASSIST_UPSTREAM';
+            const timedOut = deadline.aborted;
+            streamErrorCode = timedOut ? 'AI_ASSIST_TIMEOUT' : 'AI_ASSIST_UPSTREAM';
+            const message = timedOut ? '生成超过 120 秒，已停止本轮任务；请稍后重试或分步修改草案' : 'Draft generation failed with the selected provider';
             diagnostics?.recordEvent({
               level: 'error',
               source: 'server_sse',
               request_id: requestId,
-              code: 'AI_ASSIST_UPSTREAM',
+              code: streamErrorCode,
               message: error instanceof Error ? error.message : 'Draft generation failed with the selected provider',
               stack: error instanceof Error ? (error.stack ?? null) : null,
               route: c.req.path,
               method: c.req.method,
-              status_code: 502,
+              status_code: timedOut ? 504 : 502,
               duration_ms: Math.round(performance.now() - streamStarted),
               context: { kind: session.kind, provider_type: provider.type, model },
             });
-            await emit('error', { code: 'AI_ASSIST_UPSTREAM', message: 'Draft generation failed with the selected provider' });
+            await emit('error', { code: streamErrorCode, message });
           }
         } finally {
+          stopHeartbeat();
           request.removeEventListener('abort', disconnect);
           active.delete(id);
           diagnostics?.recordMetric({
             kind: 'sse_stream',
             name: 'POST /api/ai-assist/sessions/:id/turn/stream',
             request_id: requestId,
-            status_code: streamOk ? 200 : 502,
+            status_code: streamOk ? 200 : streamErrorCode === 'AI_ASSIST_TIMEOUT' ? 504 : 502,
             ok: streamOk,
             duration_ms: Math.round(performance.now() - streamStarted),
             ttfb_ms: ttfbMs,
