@@ -11,9 +11,21 @@ export function redact(provider: ImageCredentials, text: string) {
   return text;
 }
 
+function imageUpstreamErrorClass(error: unknown) {
+  // HTTP responses take precedence: their messages may mention a timeout or abort.
+  if (error instanceof UpstreamError) return 'http';
+  if (error instanceof ApiError) return 'api';
+  // Only allowlisted names are classified; never copy local messages, causes or stacks.
+  const name = error !== null && typeof error === 'object' && 'name' in error ? error.name : undefined;
+  if (name === 'TimeoutError') return 'timeout';
+  if (name === 'AbortError') return 'aborted';
+  return 'unknown';
+}
+
 export function imageUpstreamContext(error: unknown, provider: ImageCredentials & { type: string }) {
   return {
     provider_type: provider.type,
+    error_class: imageUpstreamErrorClass(error),
     upstream_status: error instanceof UpstreamError ? error.status : undefined,
     upstream_message: error instanceof UpstreamError && error.detail ? redact(provider, error.detail) : undefined,
   };
@@ -21,6 +33,11 @@ export function imageUpstreamContext(error: unknown, provider: ImageCredentials 
 
 export function toImageUpstreamApiError(error: unknown, provider: ImageCredentials) {
   if (error instanceof ApiError) return error;
+  const errorClass = imageUpstreamErrorClass(error);
+  if (errorClass === 'timeout') return new ApiError(504, 'IMAGE_UPSTREAM_TIMEOUT',
+    '生图服务响应超时，请稍后重试；若持续超时，请检查服务状态或调整生图超时设置');
+  if (errorClass === 'aborted') return new ApiError(502, 'IMAGE_UPSTREAM_ABORTED',
+    '生图服务请求已中止，请重试；若持续发生，请检查服务连接');
   const status = error instanceof UpstreamError ? error.status : undefined;
   const detail = error instanceof UpstreamError && error.detail ? redact(provider, error.detail) : '';
   if (status === 400 || status === 422) return new ApiError(400, 'IMAGE_UPSTREAM_INVALID',
