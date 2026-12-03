@@ -76,6 +76,48 @@ test('OpenAI emits reasoning, deltas, usage and finishes at DONE', async () => {
   ]);
 });
 
+test('OpenAI falls back to a single leading system message on HTTP 400 and caches per endpoint/model', async () => {
+  const sentPayloads: PromptMessage[][] = [];
+  const fetcher: Fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { messages: PromptMessage[] };
+    sentPayloads.push(body.messages);
+    if (body.messages.some((message, index) => message.role === 'system' && index > 0)) {
+      return Response.json({ error: { message: 'System message must be at the beginning.' } }, { status: 400 });
+    }
+    return streamResponse(sse(openAiChunk({ content: 'Normalized reply' }, 'stop')) + sse('[DONE]'));
+  };
+  const adapter = createAdapters(fetcher).openai_compatible;
+  const provider = config('openai_compatible', 'https://strict.provider.test/v1');
+
+  const first = await readEvents(adapter.streamChat({
+    provider, model: 'strict-model', messages, sampler: DEFAULT_SAMPLER_PARAMS, signal: signal(),
+  }));
+  expect(first).toEqual([
+    { type: 'delta', text: 'Normalized reply' },
+    { type: 'done', finishReason: 'stop' },
+  ]);
+
+  const second = await readEvents(adapter.streamChat({
+    provider, model: 'strict-model', messages, sampler: DEFAULT_SAMPLER_PARAMS, signal: signal(),
+  }));
+  expect(second).toEqual([
+    { type: 'delta', text: 'Normalized reply' },
+    { type: 'done', finishReason: 'stop' },
+  ]);
+
+  expect(sentPayloads).toHaveLength(3);
+  expect(sentPayloads[0]).toEqual(messages);
+  const expectedNormalized: PromptMessage[] = [
+    { role: 'system', content: 'Rule 1\n\nRule 2' },
+    { role: 'assistant', content: 'Opening' },
+    { role: 'assistant', content: 'More' },
+    { role: 'user', content: 'First' },
+    { role: 'user', content: 'Second' },
+  ];
+  expect(sentPayloads[1]).toEqual(expectedNormalized);
+  expect(sentPayloads[2]).toEqual(expectedNormalized);
+});
+
 test('Anthropic extracts system, alternates normalized turns and combines split usage', async () => {
   const fetcher: Fetch = async (input, init) => {
     expect(String(input)).toBe('https://provider.test/v1/messages');
