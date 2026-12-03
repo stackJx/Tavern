@@ -19,7 +19,8 @@ import { safeAssetPath } from '../core/card-parser/charx.js';
 import { mediaType } from '../core/card-parser/media.js';
 import { exportChat, parseSillyTavernChat } from '../core/chat-transfer/index.js';
 import {
-  resolveSceneCue, type ResolvedSceneCue, assemblePromptWithRegex, buildPacingDirective, buildStopSequences, resolveEffectiveMaxTokens, resolveMacros, trimIncompleteSentence,
+  resolveSceneCue, type ResolvedSceneCue, assemblePromptWithRegex, buildAntiRepetitionNote, buildPacingDirective,
+  buildStopSequences, detectPromptLanguage, resolveDialoguePrefill, resolveEffectiveMaxTokens, resolveMacros, trimIncompleteSentence,
 } from '../core/prompt/index.js';
 import { runRegex } from '../core/regex/runner.js';
 import type { Accounts } from '../core/cloud/accounts.js';
@@ -207,15 +208,27 @@ export function chatRoutes(
     const timeline: PromptMessage[] = [...history];
     if (cue?.recordInHistory) timeline.push({ role: 'system', content: cue.dividerContent });
     if (draft) timeline.push(draft);
+    const language = detectPromptLanguage({ character: context.character, history: timeline });
+    const basePacing = buildPacingDirective(chat.pacing_config, {
+      isGroup: chat.chat_mode === 'group',
+      regenerateHint,
+      language,
+    });
+    const antiRepetition = (chat.pacing_config.anti_repetition || chat.pacing_config.avoid_phrases.length > 0)
+      ? buildAntiRepetitionNote({
+          history: timeline,
+          avoidPhrases: chat.pacing_config.avoid_phrases,
+          language,
+          ignoreNames: [context.character.name, context.persona?.name ?? ''],
+        })
+      : undefined;
+    const pacingDirective = [basePacing, antiRepetition].filter(Boolean).join('\n') || undefined;
     return assemblePromptWithRegex({
       ...context, preset: context.preset, chat, history: timeline, extraLoreText: cue?.loreText,
       memory: isPlayer() ? null : activeMemory, coveredIndex, stateContext, vault: recalled,
       secrecy: isPlayer() && hasPrivatePrompt(context) ? secrecyInstruction : undefined,
       directorNote,
-      pacingDirective: buildPacingDirective(chat.pacing_config, {
-        isGroup: chat.chat_mode === 'group',
-        regenerateHint,
-      }),
+      pacingDirective,
       group: chat.chat_mode === 'group' ? {
         cast: groupCast(context.character.id, membersFor(repos, chat)),
         speakerNames: path.map((message) => speakerName(repos, chat, message)),
@@ -796,12 +809,24 @@ export function chatRoutes(
             content: 'Continue your preceding response from where it ended. Output only the new continuation without repeating the prefix.',
           });
         }
+        const language = detectPromptLanguage({ character: context.character, history: path });
+        const dialoguePrefill = resolveDialoguePrefill({
+          enabled: chat.pacing_config.dialogue_prefill,
+          provider,
+          model,
+          modelInfo: context.modelInfo,
+          continuation: Boolean(continuation),
+          language,
+        });
+        if (dialoguePrefill) {
+          upstreamMessages.push({ role: 'assistant', content: dialoguePrefill });
+        }
         const cast = player && group ? membersFor(repos, chat).map(({ character }) => character) : [];
         const protectedTurn = player && (hasPrivatePrompt(context) || cast.some(({ is_protected }) => is_protected));
         const guard = protectedTurn && !refused ? guardFor(context, preview, cast.filter(({ id }) => id !== speaker)) : undefined;
         return {
           context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, guard,
-          effectiveMaxTokens, stopSequences,
+          effectiveMaxTokens, stopSequences, dialoguePrefill,
           modelName: redactKey(model, provider.api_key), speaker,
         };
       }
@@ -872,7 +897,7 @@ export function chatRoutes(
           };
 
           async function runTurn(prepared: typeof first, turn: typeof started & { strategy?: 'swipe' | 'branch' }, more: boolean) {
-            const { context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, modelName, guard, effectiveMaxTokens, stopSequences } = prepared;
+            const { context, provider, preset, model, stateConfig, settling, inherited, baseState, preview, upstreamMessages, modelName, guard, effectiveMaxTokens, stopSequences, dialoguePrefill } = prepared;
             lastProviderType = provider.type;
             lastModel = model;
             let content = turn.assistant.content;
@@ -886,6 +911,7 @@ export function chatRoutes(
             const maxTokens = Math.min(effectiveMaxTokens, refused ? Infinity : reservation?.allowance(inputTokens) ?? Infinity);
             let requested = false;
             let replaced = false;
+            let pendingPrefill = dialoguePrefill;
             const hideReasoning = hide(chat, turn.assistant);
             const upstream = new AbortController();
             const signal = AbortSignal.any([controller.signal, upstream.signal]);
@@ -901,6 +927,22 @@ export function chatRoutes(
             }
             const textFilter = new CredentialFilter(provider.api_key);
             const reasoningFilter = new CredentialFilter(provider.api_key);
+            async function pushDelta(rawText: string) {
+              let chunk = rawText;
+              if (pendingPrefill) {
+                const prefill = pendingPrefill;
+                pendingPrefill = undefined;
+                if (chunk.trimStart().startsWith(prefill)) {
+                  chunk = chunk.trimStart().slice(prefill.length);
+                }
+                chunk = prefill + chunk;
+              }
+              if (!chunk) return;
+              content += chunk;
+              const visible = inspect(chunk);
+              if (replaced) return;
+              if (visible) await emit('delta', { text: visible });
+            }
 
             try {
               await emit('start', {
@@ -923,10 +965,8 @@ export function chatRoutes(
                   if (event.type === 'delta' || event.type === 'reasoning') {
                     const text = event.type === 'delta' ? textFilter.write(event.text) : reasoningFilter.write(event.text);
                     if (event.type === 'delta') {
-                      content += text;
-                      const visible = inspect(text);
+                      if (text) await pushDelta(text);
                       if (replaced) break;
-                      if (visible) await emit('delta', { text: visible });
                     } else {
                       reasoning += text;
                       if (text && !hideReasoning) await emit('reasoning', { text });
@@ -953,7 +993,16 @@ export function chatRoutes(
               }
             }
 
-            const trailingContent = textFilter.flush();
+            const rawTrailingContent = textFilter.flush();
+            const trailingContent = rawTrailingContent && !replaced && pendingPrefill
+              ? (() => {
+                  const prefill = pendingPrefill;
+                  pendingPrefill = undefined;
+                  return rawTrailingContent.trimStart().startsWith(prefill)
+                    ? rawTrailingContent.trimStart()
+                    : prefill + rawTrailingContent;
+                })()
+              : rawTrailingContent;
             const trailingReasoning = reasoningFilter.flush();
             content += trailingContent;
             reasoning += trailingReasoning;

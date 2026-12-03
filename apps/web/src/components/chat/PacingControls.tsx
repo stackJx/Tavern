@@ -1,11 +1,11 @@
 import { pacingConfigSchema } from '@tavern/shared';
-import type { ChatDetail, PacingConfig, PacingMode, ReplyLength } from '@tavern/shared';
+import type { ChatDetail, DialogueDensity, PacingConfig, PacingMode, ReplyLength } from '@tavern/shared';
 import { useEffect, useState } from 'react';
 import { useAction } from '../../lib/actions';
 import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { Field } from '../Field';
-import { Button, Input, Select, Switch } from '../ui';
+import { Button, Input, Select, Switch, TagInput } from '../ui';
 
 const pacingModeOptions: readonly { value: PacingMode; label: string }[] = [
   { value: 'beat', label: '一回合一拍（默认）' },
@@ -19,6 +19,12 @@ const replyLengthOptions: readonly { value: ReplyLength; label: string }[] = [
   { value: 'medium', label: '适中（2~3 段，默认）' },
   { value: 'long', label: '详细（小说风）' },
   { value: 'auto', label: '自由（跟随预设）' },
+];
+
+const dialogueDensityOptions: readonly { value: DialogueDensity; label: string }[] = [
+  { value: 'dialogue_first', label: '口语对白为主（适配语音）' },
+  { value: 'balanced', label: '对白与动作均衡（默认）' },
+  { value: 'descriptive', label: '画面描写为主' },
 ];
 
 /** Reusable controls for chat pacing, reply length, anti-godmodding, trimming, and VN beat paging. */
@@ -69,6 +75,44 @@ export function PacingControls({ chat }: { chat: ChatDetail }) {
           />
         )}
       </Field>
+      <Field label="对白密度">
+        {(id) => (
+          <Select
+            id={id}
+            label="对白密度"
+            disabled={disabled}
+            value={pacing.dialogue_density ?? 'balanced'}
+            options={dialogueDensityOptions}
+            onChange={(dialogue_density) => save({ dialogue_density })}
+          />
+        )}
+      </Field>
+      <Switch
+        label="动态防复读纠偏"
+        checked={pacing.anti_repetition ?? true}
+        disabled={disabled}
+        onChange={(anti_repetition) => save({ anti_repetition })}
+      />
+      <Field label="个人避雷词（可选）" hint="仅避开最近出现的自定禁用词，例如：空气凝固、不是…而是…（最多 20 条）">
+        {(id) => (
+          <TagInput
+            id={id}
+            label="个人避雷词"
+            value={pacing.avoid_phrases ?? []}
+            maxTags={20}
+            maxLength={40}
+            onChange={(avoid_phrases) => {
+              if (!disabled) save({ avoid_phrases });
+            }}
+          />
+        )}
+      </Field>
+      <Switch
+        label="对白直出预填充（实验）"
+        checked={pacing.dialogue_prefill ?? false}
+        disabled={disabled}
+        onChange={(dialogue_prefill) => save({ dialogue_prefill })}
+      />
       <Switch
         label="禁止替我说话或行动"
         checked={pacing.anti_godmodding}

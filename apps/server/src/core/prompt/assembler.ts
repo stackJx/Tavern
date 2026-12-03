@@ -35,6 +35,77 @@ const loreSlots = {
   lore_top: 'top', lore_before_char: 'before_char', lore_after_char: 'after_char', lore_bottom: 'bottom',
 } as const satisfies Partial<Record<PromptSource, LorePosition>>;
 
+const MAX_EXAMPLE_TURNS = 12;
+const MAX_EXAMPLE_TOKENS = 1500;
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Parse SillyTavern-style `<START>` / `user:` / `char:` example dialogue into real multi-turn Few-Shot messages. */
+export function parseExampleDialogue(
+  raw: string,
+  charName: string,
+  userName: string,
+  counter: TokenCounter = tokenCounter,
+): { role: 'user' | 'assistant'; content: string }[] | null {
+  const userLabels = ['user', '<USER>', userName.trim()].filter(Boolean).map(escapeRegex);
+  const charLabels = ['char', '<BOT>', charName.trim()].filter(Boolean).map(escapeRegex);
+  const userRegex = new RegExp(`^(?:${userLabels.join('|')})\\s*[:：]\\s*(.*)$`, 'i');
+  const charRegex = new RegExp(`^(?:${charLabels.join('|')})\\s*[:：]\\s*(.*)$`, 'i');
+
+  const turns: { role: 'user' | 'assistant'; content: string }[] = [];
+  let currentRole: 'user' | 'assistant' | null = null;
+  let currentLines: string[] = [];
+
+  const flush = () => {
+    if (!currentRole) return;
+    const content = currentLines.join('\n').trim();
+    if (content) turns.push({ role: currentRole, content });
+    currentRole = null;
+    currentLines = [];
+  };
+
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (/^<START>$/i.test(trimmed)) {
+      flush();
+      continue;
+    }
+    const charMatch = trimmed.match(charRegex);
+    const userMatch = userRegex.exec(trimmed);
+    if (charMatch && (!userMatch || charName.trim().toLowerCase() !== 'user')) {
+      flush();
+      currentRole = 'assistant';
+      if (charMatch[1]) currentLines.push(charMatch[1]);
+      continue;
+    }
+    if (userMatch) {
+      flush();
+      currentRole = 'user';
+      if (userMatch[1]) currentLines.push(userMatch[1]);
+      continue;
+    }
+    if (currentRole) {
+      currentLines.push(line);
+    }
+  }
+  flush();
+
+  if (!turns.some((turn) => turn.role === 'assistant')) return null;
+
+  const bounded: { role: 'user' | 'assistant'; content: string }[] = [];
+  let usedTokens = 0;
+  for (const turn of turns) {
+    if (bounded.length >= MAX_EXAMPLE_TURNS) break;
+    const tokens = counter.countMessage(turn);
+    if (bounded.length > 0 && usedTokens + tokens > MAX_EXAMPLE_TOKENS) break;
+    bounded.push(turn);
+    usedTokens += tokens;
+  }
+  return bounded.some((turn) => turn.role === 'assistant') ? bounded : null;
+}
+
 function sumTokens(messages: readonly InspectedMessage[]) {
   return messages.reduce((sum, message) => sum + message.tokens, 0);
 }
@@ -137,6 +208,15 @@ export function assemblePrompt(input: AssemblyInput): PromptPreview {
     }
     const value = slots[source];
     const rendered = value === undefined ? undefined : render(value);
+    if (source === 'mes_example' && !block.content.trim() && rendered?.trim()) {
+      const parsedTurns = parseExampleDialogue(rendered, character.name, persona?.name ?? 'User', counter);
+      if (parsedTurns) {
+        for (const turn of parsedTurns) {
+          blocks.push(createMessage(turn.role, turn.content, 'mes_example'));
+        }
+        continue;
+      }
+    }
     const content = block.content.trim() ? render(block.content, rendered) : rendered ?? '';
     if (content.trim()) blocks.push(createMessage(block.role, content, source));
   }

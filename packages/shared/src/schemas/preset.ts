@@ -58,7 +58,7 @@ export const DEFAULT_PROMPT_BLOCKS: readonly PromptBlock[] = blockIdentifiers
     name: names[identifier],
     role: 'system',
     content: identifier === 'main'
-      ? 'Write the next in-character reply as {{char}} in a collaborative roleplay with {{user}}. Ground every response in observable external actions, micro-expressions, and natural spoken dialogue (show, don\'t tell). Avoid the "Rule of Three" parallel sentence cadence, cliché metaphors, and moralizing wrap-up summaries; end on an action or spoken line that stays responsive to {{user}}.'
+      ? 'Reply strictly in-character as {{char}} in a collaborative roleplay with {{user}}, matching the language of the scene and card. Speak naturally with lived-in cadence (allow pauses, brevity, and imperfect human reactions) and show emotion through concrete behavior when it matters (show, don\'t tell) instead of annotating every sentence with filler micro-actions. Avoid the "Rule of Three" parallel sentence cadence, cliché metaphors, and moralizing wrap-up summaries; stop cleanly when {{char}}\'s beat ends without forcing a question hook on every turn.'
       : '',
     enabled: true,
     injection_position: 'relative',

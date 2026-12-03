@@ -1,7 +1,7 @@
 import { SceneDirectorPanel, type ArmedCue } from './SceneDirectorPanel';
 import { AtSign, ChevronDown, Clapperboard, Lightbulb, Send, Square, WandSparkles, Sparkles, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { DRAFT_POLISH_STYLE_OPTIONS, pacingConfigSchema } from '@tavern/shared';
-import type { ChatDetail, DraftPolishStyle, PacingMode, ReplyLength } from '@tavern/shared';
+import type { ChatDetail, DialogueDensity, DraftPolishStyle, PacingMode, ReplyLength } from '@tavern/shared';
 import { Popover } from 'radix-ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { chatsApi } from '../../api/chats';
@@ -14,6 +14,7 @@ import { GroupRosterBar } from './GroupRosterBar';
 
 const pacingLabels = { beat: '一拍', balanced: '自然', story: '展开', off: '自由推进' } satisfies Record<PacingMode, string>;
 const lengthLabels = { short: '简短', medium: '适中', long: '详细', auto: '随预设' } satisfies Record<ReplyLength, string>;
+const densityLabels = { dialogue_first: '口语对白', balanced: '均衡', descriptive: '画面描写' } satisfies Record<DialogueDensity, string>;
 const defaultPacing = pacingConfigSchema.parse({});
 const pairs = new Map([['*', ['*', '*']], ['"', ['“', '”']], ['「', ['「', '」']]]);
 
@@ -247,6 +248,8 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
                 change={(pacing_mode) => void pacingAction.run(() => patch(chat.id, { pacing_config: { pacing_mode } }))} />
               <ComposerChoices label="回复篇幅" options={lengthLabels} value={pacing.reply_length} disabled={streaming || pacingAction.busy}
                 change={(reply_length) => void pacingAction.run(() => patch(chat.id, { pacing_config: { reply_length } }))} />
+              <ComposerChoices label="对白密度" options={densityLabels} value={pacing.dialogue_density ?? 'balanced'} disabled={streaming || pacingAction.busy}
+                change={(dialogue_density) => void pacingAction.run(() => patch(chat.id, { pacing_config: { dialogue_density } }))} />
             </Popover.Content></Popover.Portal>
           </Popover.Root>
           <Button disabled={!ready} variant={directorOpen || armedCue ? 'secondary' : 'ghost'} size="sm" aria-expanded={directorOpen}

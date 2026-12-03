@@ -95,7 +95,8 @@ export type VisualConfig = z.infer<typeof visualConfigSchema>;
 export const chatModeSchema = z.enum(['single', 'group']);
 export const replyLengthSchema = z.enum(['short', 'medium', 'long', 'auto']);
 export const pacingModeSchema = z.enum(['beat', 'balanced', 'story', 'off']);
-export const regenerateHintSchema = z.enum(['shorter', 'slower', 'more_detail']);
+export const dialogueDensitySchema = z.enum(['dialogue_first', 'balanced', 'descriptive']);
+export const regenerateHintSchema = z.enum(['shorter', 'slower', 'more_detail', 'natural']);
 
 export const pacingConfigSchema = z.object({
   pacing_mode: pacingModeSchema.default('beat'),
@@ -105,9 +106,14 @@ export const pacingConfigSchema = z.object({
   trim_incomplete: z.boolean().default(true),
   soft_max_tokens: z.int().min(120).max(4096).nullable().default(null),
   vn_paragraph_paging: z.boolean().default(true),
+  dialogue_density: dialogueDensitySchema.default('balanced'),
+  anti_repetition: z.boolean().default(true),
+  avoid_phrases: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  dialogue_prefill: z.boolean().default(false),
 });
 export type ReplyLength = z.infer<typeof replyLengthSchema>;
 export type PacingMode = z.infer<typeof pacingModeSchema>;
+export type DialogueDensity = z.infer<typeof dialogueDensitySchema>;
 export type RegenerateHint = z.infer<typeof regenerateHintSchema>;
 export type PacingConfig = z.infer<typeof pacingConfigSchema>;
 

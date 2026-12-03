@@ -42,6 +42,10 @@ describe('P-1 schema, defaults, and preset templates', () => {
       trim_incomplete: true,
       soft_max_tokens: null,
       vn_paragraph_paging: true,
+      dialogue_density: 'balanced',
+      anti_repetition: true,
+      avoid_phrases: [],
+      dialogue_prefill: false,
     });
 
     const parsedChat = chatInputSchema.parse({ title: 'Test', character_id: 'char-1' });
@@ -66,15 +70,16 @@ describe('P-1 schema, defaults, and preset templates', () => {
     expect(main?.content).toContain('Rule of Three');
   });
 
-  test('all 4 PRESET_TEMPLATES validate cleanly with presetInputSchema and have unique block IDs', () => {
-    expect(PRESET_TEMPLATES).toHaveLength(4);
+  test('all 5 PRESET_TEMPLATES validate cleanly with presetInputSchema and have unique block IDs', () => {
+    expect(PRESET_TEMPLATES).toHaveLength(5);
     expect(PRESET_TEMPLATES.map((t) => t.name)).toEqual([
       '沉浸单拍 · 默认均衡',
       '轻快对话 · 快节奏互动',
       '去 AI 味 · 硬核白描',
       '文学慢热 · 细腻长文',
+      '自然口语 · 对白优先',
     ]);
-    expect(PRESET_TEMPLATES.map((t) => t.sampler_params.max_tokens)).toEqual([1024, 512, 850, 1600]);
+    expect(PRESET_TEMPLATES.map((t) => t.sampler_params.max_tokens)).toEqual([1024, 512, 850, 1600, 640]);
 
     for (const template of PRESET_TEMPLATES) {
       const validated = presetInputSchema.parse(template);
@@ -169,7 +174,7 @@ describe('P-1 pacing directive, stop sequences, and max tokens', () => {
     expect(buildPacingDirective(offConfig, { isGroup: true })).toBeUndefined();
 
     const defaultDirective = buildPacingDirective(pacingConfigSchema.parse({}))!;
-    expect(defaultDirective).toContain('ONE immediate beat');
+    expect(defaultDirective).toContain('Single-beat pacing');
     expect(defaultDirective).toContain('Never speak, act, decide, or narrate inner thoughts for {{user}}');
     expect(defaultDirective).toContain('2 to 3 focused paragraphs');
     expect(defaultDirective).toContain('Rule of Three');

@@ -1,5 +1,5 @@
 import { parseSceneCueMeta } from '@tavern/shared';
-import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Square, Trash2, Volume2, WandSparkles } from 'lucide-react';
+import { BookMarked, Brain, ChevronLeft, ChevronRight, Clock, Copy, Ellipsis, GitBranch, Maximize2, Minimize2, Pencil, RefreshCw, Scissors, Sparkles, Square, Trash2, Volume2, WandSparkles } from 'lucide-react';
 import { cleanForSpeech } from '@tavern/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { ChatDetail, Message, RegenerateHint } from '@tavern/shared';
@@ -39,6 +39,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
   const canRewrite = Boolean(isAssistant && chat.provider && chat.model);
   const rewrite = (hint: RegenerateHint) => void generate(chat.id, { mode: 'regenerate', targetMessageId: message.id, hint });
   const rewrites = [
+    { label: '去 AI 味重写', icon: <Sparkles size={15} />, disabled: Boolean(generation), select: () => rewrite('natural') },
     { label: '精简重写', icon: <Minimize2 size={15} />, disabled: Boolean(generation), select: () => rewrite('shorter') },
     { label: '放慢一拍', icon: <Clock size={15} />, disabled: Boolean(generation), select: () => rewrite('slower') },
     { label: '展开细节', icon: <Maximize2 size={15} />, disabled: Boolean(generation), select: () => rewrite('more_detail') },

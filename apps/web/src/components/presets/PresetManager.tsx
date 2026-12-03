@@ -147,6 +147,7 @@ const templateTags: Record<string, readonly string[]> = {
   brisk_dialogue: ['快节奏对话', '1–2 段', 'max 512'],
   anti_slop_concise: ['去 AI 味', '硬核白描', 'max 850'],
   literary_slow_burn: ['文学慢热', '3–5 段', 'max 1600'],
+  natural_spoken_zh: ['口语对白', '极轻旁白', 'max 640'],
 };
 
 export default function PresetManager({ id }: { id: string }) {
