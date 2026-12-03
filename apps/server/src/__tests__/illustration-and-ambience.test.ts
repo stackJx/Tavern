@@ -244,3 +244,29 @@ test('uploads valid atmosphere audio and serves closed, open and suffix ranges w
   expect(fileExists(audio.path)).toBe(false);
   expect((await json(room())).visual_config.ambience_path).toBeNull();
 });
+
+test('uses OpenAI standard sizes across third-party openai_compatible gateways regardless of model prefix', async () => {
+  const mkProvider = (default_model: string) => imageProviderSchema.parse({
+    type: 'openai_compatible', default_model, id: 'mock', name: 'mock',
+    base_url: 'https://relay.example.test/api/canvas/v1', api_key: 'paint-key', created_at: '', updated_at: '',
+  });
+  const sentSizes: Array<[string, string, string]> = [];
+  const capture: Fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { model: string; size: string };
+    sentSizes.push([body.model, body.size, 'ok']);
+    return Response.json({ data: [{ b64_json: png.toString('base64') }] });
+  };
+  const signal = AbortSignal.timeout(500);
+  for (const ratio of ['1:1', '16:9', '3:4'] as const) {
+    await generateImage(capture, mkProvider('nano-banana-pro'), 'A scene', ratio, signal);
+    await generateImage(capture, mkProvider('dall-e-3'), 'A scene', ratio, signal);
+  }
+  expect(sentSizes).toEqual([
+    ['nano-banana-pro', '1024x1024', 'ok'],
+    ['dall-e-3', '1024x1024', 'ok'],
+    ['nano-banana-pro', '1536x1024', 'ok'],
+    ['dall-e-3', '1792x1024', 'ok'],
+    ['nano-banana-pro', '1024x1536', 'ok'],
+    ['dall-e-3', '1024x1792', 'ok'],
+  ]);
+});

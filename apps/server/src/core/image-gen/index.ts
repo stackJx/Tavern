@@ -140,6 +140,17 @@ export function resolveGifFrameSize(aspectRatio: NonNullable<GenerateIllustratio
   return aspectRatio === '1:1' ? '768x768' : aspectRatio === '16:9' ? '896x512' : '576x768';
 }
 
+export function resolveOpenAiImageSize(
+  aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>,
+  model: string,
+): string {
+  if (aspectRatio === '1:1') return '1024x1024';
+  if (/(?:^|\/)dall-e-3(?:$|[-.])/i.test(model.trim())) {
+    return aspectRatio === '16:9' ? '1792x1024' : '1024x1792';
+  }
+  return aspectRatio === '16:9' ? '1536x1024' : '1024x1536';
+}
+
 export async function generateImage(fetcher: Fetch, provider: ImageProvider, text: string,
   aspectRatio: NonNullable<GenerateIllustrationRequest['aspectRatio']>, signal: AbortSignal, negativePrompt?: string, animation?: ImageAnimationOptions) {
   const isGif = animation?.outputFormat === 'gif';
@@ -167,9 +178,7 @@ export async function generateImage(fetcher: Fetch, provider: ImageProvider, tex
     if (typeof data !== 'string') throw new Error('Gemini did not return an image');
     bytes = decodeImage(data);
   } else {
-    const hosted = new URL(provider.base_url).hostname === 'api.openai.com' || /^(gpt-image|dall-e)/i.test(model);
-    const size = hosted ? aspectRatio === '1:1' ? '1024x1024'
-      : aspectRatio === '16:9' ? '1536x1024' : '1024x1536' : width + 'x' + height;
+    const size = resolveOpenAiImageSize(aspectRatio, model);
     const payload = isGif
       ? (() => {
           const frame_count = Math.min(16, Math.max(2, Math.round(animation?.frameCount ?? 9)));
