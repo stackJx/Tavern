@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync, zipSync } from 'fflate';
 import { loadAuth } from '../auth/index.js';
+import { recoverCreatorJobs } from '../ai-assist/creator-job-runner.js';
 import { safeAssetPath } from '../card-parser/charx.js';
 import { validateZipPayload, zipDirectory } from '../card-parser/zip-directory.js';
 import { all, one, openDatabase } from '../../db/connection.js';
@@ -116,7 +117,7 @@ function validate(db: Database, current = false) {
   if (current) {
     db.prepare('SELECT id, parent_id, swipes_json, metadata_json, speaker_character_id FROM messages LIMIT 0');
     db.prepare('SELECT id, memory_config_json, visual_config_json, active_leaf_message_id, chat_mode, group_config_json, vault_config_json, owner_user_id, pacing_config_json FROM chats LIMIT 0');
-    db.prepare('SELECT id, api_key, extra_headers_json, models_meta_json FROM providers LIMIT 0');
+    db.prepare('SELECT id, api_key, extra_headers_json, models_meta_json, qwen_thinking_mode, qwen_thinking_transport FROM providers LIMIT 0');
     db.prepare('SELECT key, value_json FROM app_settings LIMIT 0');
     db.prepare('SELECT state_config_json, voice_config_json FROM characters LIMIT 0');
     db.prepare('SELECT state_enabled FROM chats LIMIT 0');
@@ -138,6 +139,7 @@ function validate(db: Database, current = false) {
     db.prepare('SELECT draft_art_path FROM ai_creator_sessions LIMIT 0');
     db.prepare('SELECT id, level, source, fingerprint, request_id, breadcrumbs_json, resolved FROM diagnostic_events LIMIT 0');
     db.prepare('SELECT id, kind, status, dedupe_key, target_id, request_json, result_json, error_code FROM image_jobs LIMIT 0');
+    db.prepare('SELECT id, session_id, request_id, input_hash, input_json, snapshot_json, provider_id, provider_signature, model, status, base_revision, result_json FROM creator_jobs LIMIT 0');
     db.prepare('SELECT id, kind, name, duration_ms, ttfb_ms, ok FROM telemetry_metrics LIMIT 0');
     loadAuth(db);
   }
@@ -156,6 +158,7 @@ export function stageBackup(dir: string, files: Record<string, Uint8Array>) {
     try {
       migrate(next);
       validate(next, true);
+      recoverCreatorJobs(next);
       next.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     } finally { next.close(); }
     for (const [name, bytes] of Object.entries(files)) {

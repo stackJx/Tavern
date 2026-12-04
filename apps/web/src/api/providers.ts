@@ -1,7 +1,7 @@
 import type { ProviderConfig, ProviderModelInfo, PublicProvider } from '@tavern/shared';
 import { json, segment } from './client';
 
-export type ProviderFields = Pick<ProviderConfig, 'name' | 'type' | 'base_url' | 'api_key' | 'default_model' | 'is_default'> & { extra_headers?: Record<string, string>; models_meta?: ProviderModelInfo[]; exposed_to_players?: boolean; allowed_models?: string[] };
+export type ProviderFields = Pick<ProviderConfig, 'name' | 'type' | 'base_url' | 'api_key' | 'default_model' | 'is_default'> & { qwen_thinking_mode?: ProviderConfig['qwen_thinking_mode']; qwen_thinking_transport?: ProviderConfig['qwen_thinking_transport']; extra_headers?: Record<string, string>; models_meta?: ProviderModelInfo[]; exposed_to_players?: boolean; allowed_models?: string[] };
 export type DiscoveryFields = Partial<Pick<ProviderFields, 'type' | 'base_url' | 'api_key' | 'extra_headers'>> & { provider_id?: string };
 export type DiscoveryResult = { ok: boolean; latencyMs: number; models: ProviderModelInfo[] };
 const path = (id: string) => '/providers/' + segment(id);

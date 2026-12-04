@@ -34,21 +34,35 @@ const ranges: ReadonlyArray<readonly [RegExp, number, number | undefined, boolea
   [/^llama-?3/, 8 * K, undefined, false, false],
 ];
 
+function modelFamilyName(id: string) {
+  // Serving aliases often separate the family and version (Qwen_3.8_27B, Qwen-3.8).
+  // Normalize for capability detection only; never rewrite the ID sent upstream.
+  return (id.trim().toLowerCase().split('/').at(-1) ?? '').replace(/^qwen[-_\s]+(?=\d)/, 'qwen');
+}
+
+export function isQwen3Model(id: string): boolean {
+  return /^qwen3(?:$|[._:\s-])/.test(modelFamilyName(id));
+}
+
 export function catalogModel(id: string): ProviderModelInfo | undefined {
-  const name = id.toLowerCase().split('/').at(-1) ?? '';
+  const name = modelFamilyName(id);
   const match = ranges.find(([family]) => family.test(name));
   if (!match) return;
   const [, context_window, max_output_tokens, supports_reasoning, supports_vision] = match;
   return { id, context_window, max_output_tokens, supports_reasoning, supports_vision, source: 'catalog' };
 }
 
-export function enrichModel(model: Omit<ProviderModelInfo, 'source'>): ProviderModelInfo {
+export function enrichModel(model: Omit<ProviderModelInfo, 'source'> & { source?: ProviderModelInfo['source'] }): ProviderModelInfo {
   const profile: Profile | undefined = catalogModel(model.id);
+  // Older Qwen serving aliases were cached as ordinary models. Refresh that inferred
+  // capability without overriding explicit API capabilities or any deployment limits.
+  const refreshQwenReasoning = model.source === 'catalog' && isQwen3Model(model.id);
   return {
     ...model,
     context_window: model.context_window ?? profile?.context_window,
     max_output_tokens: model.max_output_tokens ?? profile?.max_output_tokens,
-    supports_reasoning: model.supports_reasoning ?? profile?.supports_reasoning,
+    supports_reasoning: refreshQwenReasoning ? profile?.supports_reasoning ?? model.supports_reasoning
+      : model.supports_reasoning ?? profile?.supports_reasoning,
     supports_vision: model.supports_vision ?? profile?.supports_vision,
     source: model.context_window === undefined && profile?.context_window !== undefined ? 'catalog' : 'api',
   };

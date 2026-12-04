@@ -1,5 +1,5 @@
 import type {
-  AiCreatorSession, AiCreatorSessionDetail, AiCreatorSseEvents, Character, CreatorKind, ImagePromptDialect, LorebookWithEntries,
+  AiCreatorSession, AiCreatorSessionDetail, AiCreatorSseEvents, Character, CreatorKind, CreatorJob, CreatorJobInput, ImagePromptDialect, LorebookWithEntries,
   CreatorDraftArtGenerateInput, CreatorDraftArtPromptInput, AiCreatorCreateSessionInput, AiCreatorTurnStreamInput, AiCreatorUpdateSessionInput,
 } from '@tavern/shared';
 import { consumeEvents, json, segment } from './client';
@@ -7,10 +7,18 @@ import type { EventFrame } from './client';
 
 const sessions = '/ai-assist/sessions';
 const path = (id: string) => sessions + '/' + segment(id);
+const jobRequestSignal = (signal?: AbortSignal) => signal
+  ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
 export const aiCreatorApi = {
   list: (kind: CreatorKind) => json<AiCreatorSession[]>(sessions + '?kind=' + kind),
   create: (input: AiCreatorCreateSessionInput) => json<AiCreatorSession>(sessions, 'POST', input),
-  get: (id: string, signal?: AbortSignal) => json<AiCreatorSessionDetail & { generation_active: boolean }>(path(id), 'GET', undefined, signal),
+  get: (id: string, signal?: AbortSignal) => json<AiCreatorSessionDetail & { generation_active: boolean }>(path(id), 'GET', undefined, jobRequestSignal(signal)),
+  submitJob: (id: string, input: CreatorJobInput) => json<CreatorJob>(path(id) + '/jobs', 'POST', input, jobRequestSignal()),
+  latestJob: (id: string, signal?: AbortSignal) => json<CreatorJob | null>(path(id) + '/jobs/latest', 'GET', undefined, jobRequestSignal(signal)),
+  getJob: (id: string, jobId: string, signal?: AbortSignal) => json<CreatorJob>(path(id) + '/jobs/' + segment(jobId), 'GET', undefined, jobRequestSignal(signal)),
+  cancelJob: (id: string, jobId: string) => json<CreatorJob>(path(id) + '/jobs/' + segment(jobId) + '/cancel', 'POST', undefined, jobRequestSignal()),
+  applyJob: (id: string, jobId: string, expected_revision: string) =>
+    json<CreatorJob>(path(id) + '/jobs/' + segment(jobId) + '/apply', 'POST', { expected_revision }, jobRequestSignal()),
   generation: (id: string, signal?: AbortSignal) => json<{ active: boolean; cancelling: boolean }>(path(id) + '/generation', 'GET', undefined, signal),
   update: (id: string, input: AiCreatorUpdateSessionInput) => json<AiCreatorSession>(path(id), 'PATCH', input),
   remove: (id: string) => json<{ ok: true }>(path(id), 'DELETE'),

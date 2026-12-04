@@ -29,6 +29,7 @@ import { createRepositories } from './db/repositories/index.js';
 import { liveDatabase } from './db/live.js';
 import { readEnv } from './env.js';
 import type { ActiveCreatorStreams } from './core/ai-assist/co-creator.js';
+import { createCreatorJobRunner } from './core/ai-assist/creator-job-runner.js';
 import { aiCreatorRoutes } from './routes/ai-creator.js';
 import { aiAssistRoutes } from './routes/ai-assist.js';
 import { ttsRoutes } from './routes/tts.js';
@@ -162,10 +163,11 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       }
     });
   });
+  const creatorJobs = createCreatorJobRunner({ db, repos, adapters, active: creatorStreams, quiescing: () => quiescing, diagnostics });
   const imageJobs = createImageJobRunner({db,repos,root:assetRoot,adapters,fetcher:fetcher ?? fetch,creatorStreams,diagnostics,quiescing:()=>quiescing});
   app.route('/api/image-jobs', imageJobRoutes(repos,imageJobs));
   app.route('/api/diagnostics', diagnosticsRoutes(diagnostics, config.trustProxy));
-  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot, diagnostics));
+  app.route('/api/ai-assist/sessions', aiCreatorRoutes(db, repos, adapters, creatorStreams, fetcher ?? fetch, assetRoot, diagnostics, creatorJobs));
   app.route('/api/ai-assist', aiAssistRoutes(repos, adapters));
   app.route('/api/vault', vaultRoutes(repos, vault));
   app.route('/api/settings/embedding', embeddingRoutes(vault));
@@ -180,7 +182,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     app.route('/api/auth', authRoutes(db, config.trustProxy));
   }
   app.route('/api/backup', backupRoutes(live, dataDir, async () => {
-    if (apiRequests > 1 || active.size || summaries.size || creatorStreams.size || imageJobs.activeCount) {
+    if (apiRequests > 1 || active.size || summaries.size || creatorStreams.size || imageJobs.activeCount || creatorJobs.activeCount) {
       throw new ApiError(409, 'RESTORE_BUSY', 'Wait for active requests and generation before restoring a backup');
     }
     quiescing = true;
@@ -189,6 +191,7 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
       quiescing = false;
       diagnostics.setQuiescing(false);
       imageJobs.recover();
+      creatorJobs.recover();
       background.resume();
     };
     vault.clearQueue();
@@ -279,8 +282,25 @@ export function createApp(db: Database, dataDir = readEnv().dataDir, fetcher?: F
     });
     return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error', requestId } }, 500, { 'X-Request-Id': requestId });
   });
+  let closing: Promise<void> | undefined;
   return Object.assign(app, {
     diagnostics,
-    closeDatabase: () => { imageJobs.shutdown(); vault.clearQueue(); void background.pause(); live.current().close(); },
+    closeDatabase: () => {
+      if (closing) return closing;
+      quiescing = true;
+      diagnostics.setQuiescing(true);
+      const hasCreatorWork = creatorJobs.activeCount > 0;
+      const drained = creatorJobs.shutdown();
+      imageJobs.shutdown();
+      vault.clearQueue();
+      const paused = background.pause();
+      // Preserve synchronous close for idle callers; active creator work first
+      // drains its bounded cancellation grace with all late DB writes fenced.
+      if (!hasCreatorWork) {
+        live.current().close();
+        closing = Promise.resolve();
+      } else closing = Promise.all([drained, paused]).then(() => { live.current().close(); });
+      return closing;
+    },
   });
 }

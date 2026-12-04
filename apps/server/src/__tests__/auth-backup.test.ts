@@ -141,6 +141,10 @@ test('hot backup default scrubs credentials including SQLite free pages and pres
 
 test('validates ZIP and SQLite before touching data, then installs a backed-up snapshot and its assets', async () => {
   const character = createRepositories(db).characters.list()[0];
+  const provider = createRepositories(db).providers.insert({
+    ...providerInputSchema.parse({ name: 'Thinking backup', type: 'openai_compatible', base_url: 'https://example.test', api_key: 'scrub-me',
+      qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' }), models_cache: [], models_meta: [],
+  });
   const asset = await (await request('/assets/backgrounds', 'POST', file(solidPng(), 'image.png'))).json();
   const exported = await request('/backup/export');
   const bytes = new Uint8Array(await exported.arrayBuffer());
@@ -154,9 +158,11 @@ test('validates ZIP and SQLite before touching data, then installs a backed-up s
     expect((await request('/assets/' + asset.path)).status).toBe(200);
   }
   await request('/characters/' + character.id, 'PATCH', { name: 'Changed' });
+  await request('/providers/' + provider.id, 'PATCH', { qwen_thinking_mode: 'enabled', qwen_thinking_transport: 'chat_template' });
   await request('/assets/' + asset.path, 'DELETE');
   expect((await request('/backup/restore', 'POST', file(bytes, 'restore.zip'))).status).toBe(200);
   expect(await (await request('/characters/' + character.id)).json()).toMatchObject({ name: character.name });
+  expect(await (await request('/providers')).json()).toMatchObject([{ id: provider.id, qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native', has_api_key: false }]);
   expect(Buffer.from(await (await request('/assets/' + asset.path)).arrayBuffer())).toEqual(solidPng());
   expect((await request('/health')).status).toBe(200);
 });

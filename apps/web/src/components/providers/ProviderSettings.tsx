@@ -22,13 +22,14 @@ import type { Template } from './TemplatePicker';
 import { useDiscovery } from './use-discovery';
 
 const labels: Record<ProviderType, string> = { openai_compatible: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Google Gemini' };
-const blank: ProviderFields = { name: '', type: 'openai_compatible', base_url: '', api_key: '', default_model: '', is_default: false };
+const blank: ProviderFields = { name: '', type: 'openai_compatible', base_url: '', api_key: '', default_model: '', is_default: false, qwen_thinking_mode: 'auto', qwen_thinking_transport: 'chat_template' };
 
 function ProviderForm({ current, template, finish }: { current?: PublicProvider; template?: Template; finish: (id?: string) => void }) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
   const { refresh, providers } = useCatalog();
   const [draft, setDraft] = useState<ProviderFields>(current ? {
     name: current.name, type: current.type, base_url: current.base_url, default_model: current.default_model, is_default: current.is_default, api_key: '', exposed_to_players: current.exposed_to_players, allowed_models: current.allowed_models,
+    qwen_thinking_mode: current.qwen_thinking_mode ?? 'auto', qwen_thinking_transport: current.qwen_thinking_transport ?? 'chat_template',
   } : { ...blank, ...template, is_default: !providers?.length });
   const [headers, setHeaders] = useState('');
   const [resetHeaders, setResetHeaders] = useState(false);
@@ -103,6 +104,16 @@ function ProviderForm({ current, template, finish }: { current?: PublicProvider;
           <Field label="协议类型">{(id) => <Select id={id} label="协议类型" options={optionsFrom(labels)} value={draft.type} onChange={(type) => changeConnection({ type })} />}</Field>
           <Field label="Base URL">{(id) => <Input id={id} type="url" required placeholder="https://api.example.com/v1" value={draft.base_url}
             onChange={(event) => changeConnection({ base_url: event.target.value })} />}</Field>
+          {draft.type === 'openai_compatible' && <>
+            <Field label="Qwen3 思考模式" hint="自动跟随上游，不发送控制字段；启用或关闭仅作用于 Qwen3 系列。此设置控制模型生成思考，不是仅隐藏推理显示。">{(id) =>
+              <Select id={id} label="Qwen3 思考模式" value={draft.qwen_thinking_mode ?? 'auto'}
+                options={optionsFrom({ auto: '自动（跟随上游）', enabled: '启用思考', disabled: '关闭思考' })}
+                onChange={(qwen_thinking_mode) => update({ qwen_thinking_mode })} />}</Field>
+            <Field label="Qwen3 思考参数格式" hint="仅在上游支持时配置，请按服务商文档选择。vLLM 使用 chat_template_kwargs.enable_thinking；DashScope 兼容接口使用顶层 enable_thinking。不支持时可能报错，不会自动重试其他格式。">{(id) =>
+              <Select id={id} label="Qwen3 思考参数格式" value={draft.qwen_thinking_transport ?? 'chat_template'}
+                options={optionsFrom({ chat_template: '聊天模板参数（vLLM）', native: '顶层参数（DashScope 兼容）' })}
+                onChange={(qwen_thinking_transport) => update({ qwen_thinking_transport })} />}</Field>
+          </>}
           <Switch label="设为默认接入" checked={draft.is_default} onChange={(is_default) => update({ is_default })} />
           <Field label="额外请求头 JSON" hint="新字典会替换原有请求头。地址切换到其他厂商时请重新填写密钥。">{(id) =>
             <Textarea id={id} value={headers} onChange={(event) => { discovery.reset(); setHeaders(event.target.value); }} />}</Field>

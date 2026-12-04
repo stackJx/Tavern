@@ -19,6 +19,9 @@ export const providerInputSchema = z.object({
   base_url: baseUrlSchema,
   api_key: z.string().trim().refine((value) => /^[\x21-\x7e]*$/.test(value), 'Invalid API key').default(''),
   default_model: z.string().trim().default(''),
+  // Optional in the DTO for older clients/backups; omitted means upstream defaults.
+  qwen_thinking_mode: z.enum(['auto', 'enabled', 'disabled']).default('auto').optional(),
+  qwen_thinking_transport: z.enum(['native', 'chat_template']).default('chat_template').optional(),
   extra_headers: z.record(headerName, headerValue).default({}),
   is_default: z.boolean().default(false),
 });

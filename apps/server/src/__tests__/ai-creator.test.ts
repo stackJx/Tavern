@@ -6,6 +6,7 @@ import { createApp } from '../app.js';
 import { openDatabase } from '../db/connection.js';
 import { migrate } from '../db/migrations.js';
 import { readEnv } from '../env.js';
+import * as creator from '../core/ai-assist/co-creator.js';
 
 const secret = 'fixture-creator-credential';
 const base = '/ai-assist/sessions';
@@ -205,35 +206,81 @@ test('cancels upstream and releases the creator slot when the response reader di
   });
 });
 
+test.each(['stop', 'disconnect'] as const)('bounds noncooperative creator %s and preserves partial prose without applying late patches', async (mode) => {
+  await addProvider();
+  const { id } = await json(base, 'POST', { kind: 'character' });
+  const path = base + '/' + id;
+  vi.useFakeTimers();
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof creator.coCreate>>>();
+  // Model an adapter/generation task that completely ignores cancellation.
+  const generation = vi.spyOn(creator, 'coCreate').mockImplementation(async ({ emit }) => {
+    await emit('delta', { text: 'Keep this natural discussion. ' });
+    await emit('draft_updating', { active: true });
+    return late.promise;
+  });
+  try {
+    const response = await request(path + '/turn/stream', 'POST', { content: 'Cancel this turn' });
+    const reader = response.body!.getReader();
+    let raw = '';
+    while (!raw.includes('event: draft_updating')) raw += new TextDecoder().decode((await reader.read()).value);
+    const tail = mode === 'stop' ? (async () => {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        raw += new TextDecoder().decode(chunk.value);
+      }
+    })() : reader.cancel();
+    if (mode === 'stop') await json(path + '/abort', 'POST');
+    else await tail;
+    expect(await json(path + '/generation')).toEqual({ active: true, cancelling: true });
+    await vi.advanceTimersByTimeAsync(499);
+    expect((await json(path + '/generation')).active).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await tail;
+    expect(await json(path + '/generation')).toEqual({ active: false, cancelling: false });
+    const detail = await json(path);
+    expect(detail.current_draft.name).toBe('');
+    expect(detail.turns).toHaveLength(2);
+    expect(detail.turns[1]).toMatchObject({ content: 'Keep this natural discussion. ', changed_fields: [], draft_snapshot: null });
+    expect(raw).not.toContain('AI_ASSIST_UPSTREAM');
+    expect(raw).not.toContain('AI_ASSIST_TIMEOUT');
+    if (mode === 'stop') expect(raw).toContain('event: done');
+    else expect(raw).not.toContain('event: done');
+    late.resolve({ content: 'Keep this natural discussion. ', patch: { patch: { name: 'Must not apply' } }, warning: undefined });
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await json(path)).turns).toHaveLength(2);
+    expect((await json(path)).current_draft.name).toBe('');
+  } finally { generation.mockRestore(); vi.useRealTimers(); }
+});
+
 test('reports deadline expiry explicitly and releases the creator slot', async () => {
   await addProvider();
   const { id } = await json(base, 'POST', { kind: 'character' });
   const path = base + '/' + id;
-  const deadline = new AbortController();
+  vi.useFakeTimers();
   reply = (signal) => new Response(new ReadableStream({
     start(controller) {
       if (signal?.aborted) controller.error(signal.reason);
       else signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
     },
   }));
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
   try {
     const response = await request(path + '/turn/stream', 'POST', { content: 'Slow draft' });
     const body = response.text();
-    deadline.abort(new DOMException('deadline', 'TimeoutError'));
+    await vi.advanceTimersByTimeAsync(120_000);
     const raw = await body;
     expect(raw).toContain('AI_ASSIST_TIMEOUT');
     expect(raw).toContain('120 秒');
     expect(await json(path + '/generation')).toEqual({ active: false, cancelling: false });
     expect((await json(path)).turns).toHaveLength(0);
-  } finally { timeout.mockRestore(); }
+  } finally { vi.useRealTimers(); }
 });
 
 test('does not report a timed-out repair as a successful completed turn', async () => {
   await addProvider();
   const { id } = await json(base, 'POST', { kind: 'character' });
   const path = base + '/' + id;
-  const deadline = new AbortController();
+  vi.useFakeTimers();
   const repairing = Promise.withResolvers<void>();
   reply = (signal) => {
     if (upstream.length === 1) return sse('Draft. <tavern_draft>{bad</tavern_draft>');
@@ -245,18 +292,85 @@ test('does not report a timed-out repair as a successful completed turn', async 
       },
     }));
   };
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
   try {
     const response = await request(path + '/turn/stream', 'POST', { content: 'Repair draft' });
     const body = response.text();
     await repairing.promise;
-    deadline.abort(new DOMException('deadline', 'TimeoutError'));
+    await vi.advanceTimersByTimeAsync(120_000);
     const raw = await body;
     expect(raw).toContain('AI_ASSIST_TIMEOUT');
     expect(raw).not.toContain('event: done');
-    expect((await json(path)).turns).toHaveLength(0);
+    expect((await json(path)).turns).toMatchObject([
+      { role: 'user' }, { role: 'assistant', content: 'Draft. ', changed_fields: [], draft_snapshot: null },
+    ]);
+    expect((await json(path)).current_draft.name).toBe('');
     expect(await json(path + '/generation')).toEqual({ active: false, cancelling: false });
-  } finally { timeout.mockRestore(); }
+  } finally { vi.useRealTimers(); }
+});
+
+test('hidden draft and reasoning progress extend the budget, but the total ceiling never commits a patch', async () => {
+  await addProvider();
+  const { id } = await json(base, 'POST', { kind: 'character' });
+  const path = base + '/' + id;
+  vi.useFakeTimers();
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  reply = (signal) => new Response(new ReadableStream({
+    start(controller) {
+      source = controller;
+      controller.enqueue(encode.encode(frame({ content: 'Useful discussion before drafting. <tavern_draft>{"patch":{"name":"' })));
+      signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+    },
+  }));
+  try {
+    const response = await request(path + '/turn/stream', 'POST', { content: 'Long draft' });
+    const body = response.text();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(100_000);
+      source.enqueue(encode.encode(frame(i % 2 ? { reasoning_content: 'Thinking of the next detail.' } : { content: 'More' })));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await json(path + '/generation')).active).toBe(true);
+    }
+    // Valid JSON still must not be applied if the provider never finishes.
+    source.enqueue(encode.encode(frame({ content: '"}}</tavern_draft>' })));
+    await vi.advanceTimersByTimeAsync(100_000);
+    const raw = await body;
+    expect(raw).toContain('600 秒总时限');
+    expect(raw).not.toContain('event: done');
+    expect(raw).not.toContain('event: draft\n');
+    const detail = await json(path);
+    expect(detail.current_draft.name).toBe('');
+    expect(detail.turns[1]).toMatchObject({ content: 'Useful discussion before drafting. ', draft_snapshot: null, changed_fields: [] });
+    expect(detail.generation_active).toBe(false);
+    expect(upstream).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+test('stalled draft times out despite heartbeat and preserves filtered discussion only', async () => {
+  await addProvider();
+  const { id } = await json(base, 'POST', { kind: 'character' });
+  const path = base + '/' + id;
+  vi.useFakeTimers();
+  reply = (signal) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(encode.encode(frame({ content: 'Natural discussion ' + secret + '. ' + patch({ patch: { name: 'Never applied' } }) })));
+      signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+    },
+  }));
+  try {
+    const response = await request(path + '/turn/stream', 'POST', { content: 'Stalled draft' });
+    const body = response.text();
+    await vi.advanceTimersByTimeAsync(120_000);
+    const raw = await body;
+    expect(raw).toContain(': keepalive');
+    expect(raw).toContain('连续 120 秒没有新输出');
+    expect(raw).not.toContain(secret);
+    expect(raw).not.toContain('event: done');
+    const detail = await json(path);
+    expect(detail.current_draft.name).toBe('');
+    expect(detail.turns[1]).toMatchObject({ content: 'Natural discussion [redacted]. ', draft_snapshot: null, changed_fields: [] });
+    expect(upstream).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
 });
 
 test('imports only selected lore, retains existing entries and cascades removal of a creator session', async () => {

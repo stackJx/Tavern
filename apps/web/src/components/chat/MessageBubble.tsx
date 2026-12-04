@@ -48,6 +48,9 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
   const branch = message.branch;
   const model = typeof message.metadata.model === 'string' ? message.metadata.model : '';
   const reasoning = typeof message.metadata.reasoning === 'string' ? message.metadata.reasoning : '';
+  const reasoningBudgetExhausted = !flowing && Boolean(reasoning) && !stripStateBlock(displayContent).trim()
+    && typeof message.metadata.finishReason === 'string'
+    && /^(length|max_tokens|max_output_tokens)$/i.test(message.metadata.finishReason);
   const greetingIndex = message.metadata.greetingIndex;
   const greetingCount = chat.character.alternate_greetings.length + 1;
   const mayChooseGreeting = typeof greetingIndex === 'number' && chat.messages.length === 1 && greetingCount > 1 && swipes <= 1 && !branch;
@@ -86,6 +89,7 @@ export function MessageBubble({ chat, message, latestAssistant, displayContent =
     </div>}
     {(!cue || editing) && <div className="message-content">
       {reasoning && <Collapsible className="reasoning" label="思考过程" icon={<Brain size={17} />}><Suspense fallback={<p className="pre-wrap">{reasoning}</p>}><Markdown>{reasoning}</Markdown></Suspense></Collapsible>}
+      {reasoningBudgetExhausted && <p className="muted text-sm" role="status">输出额度已耗在思考上，尚未生成正文。请提高预设最大输出 Token，或在模型接入中关闭思考后重试。</p>}
       {editing ? <form className="stack" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => { await edit(chat.id, message.id, { content }); setEditing(false); }, '消息已保存');

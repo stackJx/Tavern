@@ -5,7 +5,7 @@ import { Tabs as RadixTabs } from 'radix-ui';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { aiCreatorApi } from '../../api/ai-creator';
-import { ApiError } from '../../api/client';
+import { useCreatorJob } from './use-creator-job';
 import { reportError, useAction } from '../../lib/actions';
 import { startChat } from '../../lib/start-chat';
 import { useCatalog } from '../../stores/catalog.store';
@@ -25,6 +25,8 @@ const loreSuggestions = ['生成世界观初稿', '拆分过长词条并精炼�
 const whenUpdated = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const detail = (session: AiCreatorSession, turns: AiCreatorTurn[]): AiCreatorSessionDetail => ({ ...session, turns });
 const missingLoreFields = '请先补齐词条名称、关键词和正文，或移除未完成的词条。';
+const jobLabels = { queued: '排队中', running: '后台生成中', cancelling: '正在停止', completed: '已完成',
+  conflict: '有候选草案待确认', failed: '失败', cancelled: '已停止', interrupted: '服务重启，任务已中断' } as const;
 
 export default function AiCreatorModal(props: Props) {
   const { mode } = props;
@@ -38,10 +40,9 @@ export default function AiCreatorModal(props: Props) {
   const [initialError, setInitialError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [input, setInput] = useState('');
-  const [live, setLive] = useState<LiveTurn>();
-  const [recovering, setRecovering] = useState<string>();
-  const recoveryTurnId = useRef('');
-  const [reasoning, setReasoning] = useState<Record<string, string>>({});
+  const [confirmCandidate, setConfirmCandidate] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
   const [highlights, setHighlights] = useState<CreatorLockableField[]>([]);
   const [unseen, setUnseen] = useState(0);
   const [tab, setTab] = useState('discussion');
@@ -59,12 +60,33 @@ export default function AiCreatorModal(props: Props) {
   const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const queue = useRef(Promise.resolve());
-  const active = useRef<AbortController>(undefined);
   const feed = useRef<HTMLDivElement>(null);
   const tabRef = useRef(tab);
   const action = useAction();
   const stop = useAction();
-  const disabled = initializing || action.busy || Boolean(live) || Boolean(recovering);
+  const jobs = useCreatorJob(session?.id, async (job, signal) => {
+    await queue.current;
+    if (signal.aborted) return;
+    const requestedRevision = revision.current;
+    const unsavedAtRequest = revision.current !== savedRevision.current;
+    const updated = await aiCreatorApi.get(job.session_id, signal);
+    const local = working.current;
+    if (signal.aborted || !local || local.id !== updated.id) return;
+    const unsaved = unsavedAtRequest || revision.current !== savedRevision.current || revision.current !== requestedRevision;
+    const { title, language, with_lorebook, provider_id, model_override, current_draft, locked_fields } = local;
+    adopt(unsaved ? { ...updated, title, language, with_lorebook, provider_id, model_override, current_draft, locked_fields } as AiCreatorSessionDetail : updated);
+    remember(updated);
+    if (job.applied && !unsaved && job.result) updateDraft(job.result.changedFields);
+    setWarning(unsaved ? '已同步后台结果，并保留你的未保存修改。' : job.error?.message ?? job.warning ?? '');
+  });
+  const disabled = initializing || action.busy || preparing || jobs.checking || jobs.submitting || jobs.active || jobs.uncertain;
+  const editDisabled = initializing || action.busy || preparing || jobs.checking || jobs.submitting;
+  const live: LiveTurn | undefined = jobs.active && jobs.job ? {
+    input: '后台共创任务', text: jobs.job.text, reasoning: jobs.job.reasoning,
+    updating: ['draft', 'draft_updating', 'repairing'].includes(jobs.job.phase), started: true,
+  } : undefined;
+
+  useEffect(() => { if (jobs.acknowledged) setInput(''); }, [jobs.acknowledged]);
 
   function remember(value: AiCreatorSession) {
     setRecent((items) => [value, ...items.filter(({ id }) => id !== value.id)]);
@@ -75,8 +97,6 @@ export default function AiCreatorModal(props: Props) {
   }
   function choose(value: AiCreatorSessionDetail & { generation_active?: boolean }) {
     adopt(value);
-    recoveryTurnId.current = '';
-    setRecovering(value.generation_active ? value.id : undefined);
     setInput('');
     setWarning('');
     setHighlights([]);
@@ -87,8 +107,9 @@ export default function AiCreatorModal(props: Props) {
   }
   async function init() {
     const items = await aiCreatorApi.list(mode);
-    const previous = characterId ? undefined : items.find((item) => item.status === 'draft'
-      && (mode === 'lorebook' ? item.target_lorebook_id === bookId : !item.target_character_id));
+    const previous = items.find((item) => item.status === 'draft'
+      && (mode === 'lorebook' ? item.target_lorebook_id === bookId
+        : characterId ? item.target_character_id === characterId : !item.target_character_id));
     const value = previous ? await aiCreatorApi.get(previous.id)
       : detail(await aiCreatorApi.create({ kind: mode, seed_character_id: characterId, target_lorebook_id: bookId }), []);
     return { items, value };
@@ -111,58 +132,10 @@ export default function AiCreatorModal(props: Props) {
   useEffect(() => () => {
     clearTimeout(pending.current);
     clearTimeout(highlightTimer.current);
-    active.current?.abort();
   }, []);
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [live?.text, live?.updating, session?.turns.length, tab]);
-
-  // A failed response does not prove the server job stopped. Reconcile before enabling sends.
-  // Poll only status while busy; fetch history once idle. Never replay a generation automatically.
-  useEffect(() => {
-    if (!recovering) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function reconcile() {
-      try {
-        const status = await aiCreatorApi.generation(recovering!, controller.signal);
-        if (controller.signal.aborted) return;
-        if (status.active) {
-          setWarning(status.cancelling ? '正在停止后台任务，请稍候…' : '连接已中断，后台仍在处理；正在等待结果，你也可以停止任务。');
-        } else {
-          const updated = await aiCreatorApi.get(recovering!, controller.signal);
-          if (controller.signal.aborted || working.current?.id !== recovering) return;
-          // Another tab may have started a new turn between the two reads.
-          if (!updated.generation_active) {
-            const local = working.current;
-            if (!local) return;
-            const unsaved = revision.current !== savedRevision.current;
-            // A save may itself have received 409. Do not overwrite manual edits during recovery.
-            const { title, language, with_lorebook, provider_id, model_override, current_draft, locked_fields } = local;
-            adopt(unsaved ? { ...updated, title, language, with_lorebook, provider_id, model_override,
-              current_draft, locked_fields } as AiCreatorSessionDetail : updated);
-            remember(updated);
-            if (recoveryTurnId.current && updated.turns.some(({ id }) => id === recoveryTurnId.current)) setInput('');
-            setWarning(unsaved ? '后台任务已结束，已同步对话并保留你的未保存修改；请保存后继续。'
-              : '后台任务已结束，已同步最新对话和草案；请查看结果后继续。');
-            setRecovering(undefined);
-            return;
-          }
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (error instanceof ApiError && error.status === 404) {
-          setWarning('草稿已不存在，请关闭工坊后重新打开。');
-          setRecovering(undefined);
-          return;
-        }
-        setWarning('暂时无法确认后台任务状态，恢复连接后会自动同步；不会重复提交生成。');
-      }
-      if (!controller.signal.aborted) timer = setTimeout(() => { void reconcile(); }, 2000);
-    }
-    void reconcile();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [recovering]);
 
   function persist() {
     clearTimeout(pending.current);
@@ -187,7 +160,7 @@ export default function AiCreatorModal(props: Props) {
   function edit(fields: Partial<Pick<AiCreatorSession, 'title' | 'language' | 'with_lorebook' | 'provider_id'
     | 'model_override' | 'current_draft' | 'locked_fields'>>, field?: CreatorLockableField) {
     const value = working.current;
-    if (!value || active.current) return;
+    if (!value || editDisabled) return;
     adopt({ ...value, ...fields } as AiCreatorSessionDetail);
     if (field) setHighlights((current) => current.filter((key) => key !== field));
     revision.current++;
@@ -199,10 +172,8 @@ export default function AiCreatorModal(props: Props) {
   }
 
   function close() {
-    // Recovery must not trap an offline user in the modal or attempt to save over an active job.
-    if (recovering) { props.close(); return; }
-    if (disabled && !initializing) return;
-    if (!working.current) { props.close(); return; }
+    // Closing the view only stops polling, never the server-side job.
+    if (!working.current || jobs.submitting) { props.close(); return; }
     void action.run(async () => { await persist(); props.close(); });
   }
   function switchSession(id?: string) {
@@ -223,73 +194,18 @@ export default function AiCreatorModal(props: Props) {
 
   async function send() {
     const content = input.trim();
-    if (!content || disabled || active.current || !working.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setInput('');
-    setLive({ input: content, text: '', reasoning: '', updating: false, started: false });
-    setWarning('');
-    let rationale = '';
-    let userTurnId = '';
-    let submitted = false;
+    if (!content || disabled || preparingRef.current || !working.current) return;
+    preparingRef.current = true;
+    setPreparing(true);
     try {
       await persist();
       const value = working.current;
-      submitted = true;
-      await aiCreatorApi.stream(value.id, {
-        content, current_draft: value.current_draft, locked_fields: value.locked_fields,
-        provider_id: value.provider_id, model_override: value.model_override,
-      }, controller.signal, (frame) => {
-        switch (frame.event) {
-          case 'start':
-            userTurnId = frame.data.userTurnId;
-            setLive((current) => current && { ...current, started: true });
-            break;
-          case 'reasoning':
-            rationale += frame.data.text;
-            setLive((current) => current && { ...current, reasoning: rationale });
-            break;
-          case 'delta':
-            setLive((current) => current && { ...current, text: current.text + frame.data.text });
-            break;
-          case 'draft_updating':
-            setLive((current) => current && { ...current, updating: true });
-            break;
-          case 'draft':
-            adopt({ ...working.current!, current_draft: frame.data.draft } as AiCreatorSessionDetail);
-            updateDraft(frame.data.changedFields);
-            setWarning(frame.data.warning ?? '');
-            setLive((current) => current && { ...current, updating: false });
-            break;
-          case 'done': {
-            const { session: saved, turn } = frame.data;
-            const result = [...value.turns, {
-              id: userTurnId, session_id: value.id, seq: turn.seq - 1, role: 'user' as const, content,
-              changed_fields: [], draft_snapshot: null, created_at: turn.created_at,
-            }, turn];
-            adopt(detail(saved, result));
-            remember(saved);
-            if (rationale) setReasoning((current) => ({ ...current, [turn.id]: rationale }));
-            break;
-          }
-          case 'error':
-            throw new ApiError(frame.data.message, frame.data.code);
-        }
-      });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setInput(content);
-        reportError(error);
-        if (submitted || (error instanceof ApiError && error.code === 'CREATOR_STREAM_ACTIVE')) {
-          recoveryTurnId.current = userTurnId;
-          setRecovering(working.current?.id);
-          setWarning('连接中断，正在确认后台任务状态…');
-        }
-      }
-    } finally {
-      active.current = undefined;
-      setLive(undefined);
-    }
+      await jobs.submit({ content, current_draft: value.current_draft, locked_fields: value.locked_fields,
+        provider_id: value.provider_id, model_override: value.model_override });
+      setInput('');
+      setWarning('');
+    } catch (error) { reportError(error); }
+    finally { preparingRef.current = false; setPreparing(false); }
   }
 
   function revert(turn: AiCreatorTurn) {
@@ -336,8 +252,8 @@ export default function AiCreatorModal(props: Props) {
 
   return <Dialog open title={title} description="多轮共创工坊" onOpenChange={(open) => { if (!open) close(); }} className="creator-dialog"
     footer={session && <>
-      <span className="creator-save-status" role="status">{live ? '正在共创' : dirty ? '有未同步修改' : '草稿已同步'}</span>
-      <Button disabled={disabled} onClick={() => void action.run(persist, '草稿已保存')}>保存草稿</Button>
+      <span className="creator-save-status" role="status">{jobs.active ? '后台共创中 · 关闭页面不影响任务' : dirty ? '有未同步修改' : '草稿已同步'}</span>
+      <Button disabled={editDisabled} onClick={() => void action.run(persist, '草稿已保存')}>保存草稿</Button>
       <Button variant="primary" disabled={disabled || !valid} onClick={apply}>
         <Sparkles />{mode === 'lorebook' ? '导入选中词条' : session.target_character_id ? '应用更新到角色' : '保存并开始对话'}
       </Button>
@@ -370,6 +286,34 @@ export default function AiCreatorModal(props: Props) {
           </div>
         </Collapsible>
       </div>
+      <section className="panel stack" aria-label="后台共创任务">
+        <p className="muted text-sm">提交后在后台执行，关闭工坊、锁屏或断网不会取消任务。服务重启后不自动重跑。</p>
+        {jobs.job && <p role="status"><Badge>{jobLabels[jobs.job.status]}</Badge> 任务 {jobs.job.id.slice(0, 8)}
+          {jobs.job.applied && ' · 草案已同步'}</p>}
+        {jobs.notice && <p className="creator-warning" role="status">{jobs.notice}</p>}
+        <div className="toolbar">
+          <Button size="sm" variant="ghost" onClick={jobs.refresh}>刷新任务状态</Button>
+          {jobs.uncertain && <Button size="sm" loading={jobs.submitting} onClick={() => void action.run(async () => {
+            await jobs.retry(); setInput('');
+          })}>重试确认提交</Button>}
+        </div>
+        {jobs.job?.status === 'conflict' && jobs.job.result && <>
+          <p className="creator-warning">生成期间草案已被修改，后台没有覆盖你的修改。可以查看候选，再决定是否替换当前草案。</p>
+          <Collapsible label="查看候选草案"><pre className="pre-wrap text-sm">{JSON.stringify(jobs.job.result.draft, null, 2)}</pre></Collapsible>
+          <Button size="sm" disabled={editDisabled} onClick={() => setConfirmCandidate(true)}>使用候选草案</Button>
+        </>}
+        {!jobs.active && jobs.job?.reasoning && reasoningPanel(jobs.job.reasoning)}
+      </section>
+      <ConfirmDialog confirm={confirmCandidate ? {
+        title: '使用后台候选草案？', label: '确认使用候选草案', description: '将应用候选中修改过的字段，保留锁定字段和候选未修改的字段；同一字段的手动修改不会自动合并。若另一个页面同时修改，操作会被拒绝。',
+        action: async () => {
+          if (!jobs.job || !session) return;
+          await persist();
+          const latest = await aiCreatorApi.getJob(session.id, jobs.job.id);
+          await jobs.applyCandidate(latest.current_revision);
+          setConfirmCandidate(false);
+        },
+      } : undefined} onClose={() => setConfirmCandidate(false)} />
       <RadixTabs.Root className="creator-tabs" value={tab} onValueChange={(value) => {
         tabRef.current = value;
         setTab(value);
@@ -391,7 +335,6 @@ export default function AiCreatorModal(props: Props) {
               </div>}
               {session.turns.map((turn, index) => <article className={'creator-message creator-' + turn.role} key={turn.id}>
                 <strong>{turn.role === 'user' ? '你' : 'AI 助手'}</strong>
-                {reasoning[turn.id] && reasoningPanel(reasoning[turn.id])}
                 {renderMarkdown(turn.content || '此轮没有可显示的回复。')}
                 {!!turn.changed_fields.length && <div className="creator-version">
                   <span>{'已更新：' + turn.changed_fields.map((field) => {
@@ -430,20 +373,15 @@ export default function AiCreatorModal(props: Props) {
                       if (valid) void send();
                     }
                   }} />
-                {recovering ? <Button aria-label="停止后台任务" loading={stop.busy}
-                  onClick={() => void stop.run(async () => {
-                    await aiCreatorApi.abort(session.id);
-                    setWarning('正在停止后台任务，请稍候…');
-                  })}><Square />停止后台任务</Button>
-                  : live ? <Button aria-label="停止生成" loading={stop.busy} disabled={!live.started}
-                  onClick={() => void stop.run(() => aiCreatorApi.abort(session.id))}><Square />停止</Button>
+                {jobs.active ? <Button aria-label="停止后台任务" loading={stop.busy}
+                  disabled={jobs.job?.status === 'cancelling'} onClick={() => void stop.run(jobs.cancel)}><Square />停止后台任务</Button>
                   : <Button type="submit" variant="primary" aria-label="发送共创消息" disabled={disabled || !input.trim() || !valid}><Send />发送</Button>}
               </div>
             </form>
           </RadixTabs.Content>
           <RadixTabs.Content value="draft" forceMount className="creator-column creator-draft">
             <h2 className="creator-column-title">实时草案</h2>
-            <div className="creator-draft-scroll"><CreatorDraftPanel key={session.id} session={session} busy={disabled} highlighted={highlights} prepareArt={persist}
+            <div className="creator-draft-scroll"><CreatorDraftPanel key={session.id} session={session} busy={editDisabled} artBusy={jobs.active || jobs.uncertain} highlighted={highlights} prepareArt={persist}
               onArtUpdated={(updated) => {
                 if (working.current?.id !== updated.id) return;
                 adopt({ ...working.current, draft_art_path: updated.draft_art_path });

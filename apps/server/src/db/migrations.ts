@@ -523,7 +523,42 @@ CREATE INDEX IF NOT EXISTS idx_image_jobs_dedupe ON image_jobs(dedupe_key, statu
 CREATE INDEX IF NOT EXISTS idx_image_jobs_target ON image_jobs(kind, target_id, created_at DESC);
 `;
 
-export const schemaVersion = 13;
+const qwenThinkingSql = `
+ALTER TABLE providers ADD COLUMN qwen_thinking_mode TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE providers ADD COLUMN qwen_thinking_transport TEXT NOT NULL DEFAULT 'chat_template';
+`;
+
+const creatorJobsSql = `
+CREATE TABLE IF NOT EXISTS creator_jobs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES ai_creator_sessions(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  input_json TEXT,
+  snapshot_json TEXT,
+  provider_id TEXT NOT NULL,
+  provider_signature TEXT NOT NULL,
+  model TEXT NOT NULL,
+  base_revision TEXT NOT NULL,
+  status TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  reasoning TEXT NOT NULL DEFAULT '',
+  warning TEXT,
+  error_json TEXT,
+  result_json TEXT,
+  applied INTEGER NOT NULL DEFAULT 0,
+  history_saved INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(session_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_creator_jobs_session_created ON creator_jobs(session_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_creator_jobs_session_active ON creator_jobs(session_id)
+  WHERE status IN ('queued', 'running', 'cancelling');
+`;
+
+export const schemaVersion = 15;
 
 export function migrate(db: Database) {
   transaction(db, () => {
@@ -579,6 +614,14 @@ export function migrate(db: Database) {
     if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 13)) {
       db.exec(imageJobsSql);
       run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 13, 'async_image_jobs', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 14)) {
+      db.exec(qwenThinkingSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 14, 'qwen_thinking_control', new Date().toISOString());
+    }
+    if (!one(db, 'SELECT version FROM schema_migrations WHERE version = ?', 15)) {
+      db.exec(creatorJobsSql);
+      run(db, 'INSERT INTO schema_migrations VALUES (?, ?, ?)', 15, 'reliable_creator_jobs', new Date().toISOString());
     }
   });
 }

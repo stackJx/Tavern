@@ -1,5 +1,6 @@
 import { isIPv4 } from 'node:net';
-import type { PromptMessage } from '@tavern/shared';
+import { isQwen3Model } from '@tavern/shared';
+import type { PromptMessage, ProviderConfig } from '@tavern/shared';
 import {
   asList, asRecord, connectionTester, endpoint, fetchUpstream, numberValue,
   providerHeaders, stringValue, UpstreamError, upstreamStreamError,
@@ -35,6 +36,16 @@ function isLeadingSystemError(error: unknown) {
     && /(?:begin|first|start|position|middle|after|only\s+one|multiple|leading|front|开头|最前|首条)/i.test(error.detail ?? '');
 }
 
+// Deliberately no transport probing/retry: a deployment must opt in to its supported dialect.
+function qwenThinkingFields(provider: ProviderConfig, model: string) {
+  const mode = provider.qwen_thinking_mode ?? 'auto';
+  if (!isQwen3Model(model) || mode === 'auto') return {};
+  const enable_thinking = mode === 'enabled';
+  return provider.qwen_thinking_transport === 'native'
+    ? { enable_thinking }
+    : { chat_template_kwargs: { enable_thinking } };
+}
+
 export function openaiAdapter(fetcher: Fetch): LLMProviderAdapter {
   const leadingSystemOnly = new Set<string>();
   const discoverModels: LLMProviderAdapter['discoverModels'] = async (provider, signal) => {
@@ -59,7 +70,7 @@ export function openaiAdapter(fetcher: Fetch): LLMProviderAdapter {
       };
       const sendRequest = (payloadMessages: readonly PromptMessage[]) => fetchUpstream(
         fetcher, target, providerHeaders(provider, auth(provider.api_key), true), signal,
-        { model, messages: payloadMessages, stream: true, ...sampling },
+        { model, messages: payloadMessages, stream: true, ...sampling, ...qwenThinkingFields(provider, model) },
       );
       const cacheKey = `${target.origin}${target.pathname}::${model}`;
       const shouldNormalize = leadingSystemOnly.has(cacheKey);

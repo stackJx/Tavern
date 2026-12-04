@@ -46,8 +46,8 @@ export function draftValid(session: AiCreatorSession) {
     : creatorCharacterDraftSchema.safeParse(session.current_draft).success;
 }
 
-export function CreatorDraftPanel({ session, busy, highlighted, onEdit, onLock, prepareArt, onArtUpdated }: {
-  session: AiCreatorSession; busy: boolean; highlighted: CreatorLockableField[];
+export function CreatorDraftPanel({ session, busy, artBusy = false, highlighted, onEdit, onLock, prepareArt, onArtUpdated }: {
+  session: AiCreatorSession; busy: boolean; artBusy?: boolean; highlighted: CreatorLockableField[];
   prepareArt: () => Promise<void>; onArtUpdated: (session: AiCreatorSession) => void;
   onEdit: (draft: CreatorDraft, field: CreatorLockableField) => void; onLock: (field: CreatorLockableField) => void;
 }) {
@@ -77,11 +77,11 @@ export function CreatorDraftPanel({ session, busy, highlighted, onEdit, onLock, 
     <section className="panel stack">
       {art && <ArtThumbnail path={art} title={artTitle} cover={session.kind === 'lorebook'} onView={() => setViewing(true)} />}
       <div className="toolbar">
-        <Button variant="ghost" loading={action.busy} onClick={() => void action.run(async () => {
+        <Button variant="ghost" disabled={artBusy} loading={action.busy} onClick={() => void action.run(async () => {
           await prepareArt();
           setDrawing(true);
         })}><ImagePlus />{art ? '重绘配图' : 'AI 生成配图'}</Button>
-        {art && <Button variant="ghost" size="icon" aria-label="移除草稿配图" onClick={() => setDeletingArt(true)}><Trash2 /></Button>}
+        {art && <Button variant="ghost" disabled={artBusy} size="icon" aria-label="移除草稿配图" onClick={() => setDeletingArt(true)}><Trash2 /></Button>}
       </div>
       {art && <p className="muted text-sm">应用草稿时，此配图将随角色或世界书保存。</p>}
     </section>

@@ -122,7 +122,7 @@ function creatorPrompt(session: AiCreatorSession) {
   ].join('\n');
 }
 
-async function repair(adapter: LLMProviderAdapter, params: StreamChatParams, malformed: string, failure: CreatorOutput, wasTruncated: boolean) {
+async function repair(adapter: LLMProviderAdapter, params: StreamChatParams, malformed: string, failure: CreatorOutput, wasTruncated: boolean, progress?: () => void) {
   let text = '';
   let finishReason: string | undefined;
   const draftLimit = draftTextLimit(params.sampler.max_tokens);
@@ -136,6 +136,7 @@ async function repair(adapter: LLMProviderAdapter, params: StreamChatParams, mal
     ],
   })) {
     params.signal.throwIfAborted();
+    if ((event.type === 'delta' || event.type === 'reasoning') && event.text.length) progress?.();
     if (event.type === 'error') return { result: { reason: 'json' } as CreatorOutput, finishReason: 'upstream_error', chars: text.length };
     if (event.type === 'done') { finishReason = event.finishReason; break; }
     if (event.type === 'delta') text += filter.write(event.text);
@@ -149,7 +150,7 @@ async function repair(adapter: LLMProviderAdapter, params: StreamChatParams, mal
 export async function coCreate(options: {
   adapter: LLMProviderAdapter; provider: StreamChatParams['provider']; model: string;
   session: AiCreatorSession; history: AiCreatorTurn[]; input: string; signal: AbortSignal;
-  controller: AbortController; emit: Emit;
+  controller: AbortController; emit: Emit; onProgress?: () => void;
 }) {
   const { adapter, provider, model, session, history, input, signal, controller, emit } = options;
   const maxTokens = resolveDraftMaxTokens(provider, model);
@@ -166,7 +167,8 @@ export async function coCreate(options: {
   let finishReason: string | undefined;
   const delta = async (text: string) => {
     if (!text) return;
-    content += text;
+    // Bound retained prose even when an adapter streams indefinitely until its deadline.
+    content = (content + text).slice(0, 64_000);
     await emit('delta', { text });
   };
   async function write(text: string) {
@@ -177,6 +179,7 @@ export async function coCreate(options: {
   try {
     for await (const event of adapter.streamChat(params)) {
       signal.throwIfAborted();
+      if ((event.type === 'delta' || event.type === 'reasoning') && event.text.length) options.onProgress?.();
       if (event.type === 'error') throw new Error('Creator provider failed');
       if (event.type === 'done') { finishReason = event.finishReason; break; }
       if (event.type === 'delta') await write(filter.write(event.text));
@@ -206,7 +209,8 @@ export async function coCreate(options: {
   if (!parsed.patch) {
     diagnostic(session, 'generate', parsed, block.text.length, block.complete, finishReason);
     try {
-      const repaired = await repair(adapter, params, block.text, parsed, wasTruncated);
+      signal.throwIfAborted();
+      const repaired = await repair(adapter, params, block.text, parsed, wasTruncated, options.onProgress);
       parsed = repaired.result;
       wasTruncated ||= truncated(repaired.finishReason);
       if (!parsed.patch) diagnostic(session, 'repair', parsed, repaired.chars, false, repaired.finishReason);

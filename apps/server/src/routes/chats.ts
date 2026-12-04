@@ -33,6 +33,7 @@ import type { Quota } from '../core/cloud/quota.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BackgroundWork } from '../core/background-work.js';
 import { getRequestId } from '../core/diagnostics/context.js';
+import { startSseHeartbeat } from '../core/sse-heartbeat.js';
 import type { DiagnosticsService } from '../core/diagnostics/index.js';
 import { extractMemories } from '../core/vault/extractor.js';
 import type { VaultService } from '../core/vault/index.js';
@@ -889,6 +890,7 @@ export function chatRoutes(
           stream.onAbort(() => controller.abort());
           requestSignal.addEventListener('abort', disconnect, { once: true });
           if (requestSignal.aborted) disconnect();
+          const stopHeartbeat = startSseHeartbeat(() => stream.write(': keepalive\n\n'), controller.signal);
           const emit = <K extends keyof ChatSseEvents>(event: K, data: ChatSseEvents[K]) => {
             if ((event === 'delta' || event === 'reasoning') && ttfbMs === null) {
               ttfbMs = Math.round(performance.now() - streamStarted);
@@ -1011,6 +1013,14 @@ export function chatRoutes(
                 : tokenCounter.countText(content.slice(turn.assistant.content.length) + reasoning.slice(typeof previousReasoning === 'string' ? previousReasoning.length : 0))));
             const trailingVisible = replaced ? '' : inspect(trailingContent) + (guard?.flush() ?? '');
             if (replaced) { content = safeDialogue; reasoning = ''; failure = undefined; }
+            const reasoningOnlyLimit = !controller.signal.aborted && !failure && !replaced
+              && Boolean(finishReason && /^(length|max_tokens|max_output_tokens)$/i.test(finishReason))
+              && reasoning.length > (typeof previousReasoning === 'string' ? previousReasoning.length : 0)
+              && !stripStateBlock(content.slice(turn.assistant.content.length)).trim();
+            if (reasoningOnlyLimit) failure = {
+              code: 'REASONING_BUDGET_EXHAUSTED',
+              message: `本轮 ${maxTokens} Token 输出额度耗在思考上，尚未生成正文。请提高预设最大输出 Token，或在模型接入中关闭思考后重试。`,
+            };
             const status = controller.signal.aborted ? 'aborted' : failure ? 'error' : 'completed';
             let wasTrimmed = false;
             const cutByLengthOrStop = Boolean(finishReason && /^(length|max_tokens|max_output_tokens|stop_sequence)$/i.test(finishReason));
@@ -1130,6 +1140,7 @@ export function chatRoutes(
                 : { code: 'GROUP_TURN_FAILED', message: 'Could not prepare the next group reply' });
             }
           } finally {
+            stopHeartbeat();
             requestSignal.removeEventListener('abort', disconnect);
             active.delete(id);
             reservation?.close();

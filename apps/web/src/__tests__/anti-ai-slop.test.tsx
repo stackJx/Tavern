@@ -71,6 +71,16 @@ afterEach(() => {
 });
 
 describe('Anti-AI-slop web controls', () => {
+  test('explains old reasoning-only length-limited replies instead of showing a silent empty message', async () => {
+    const message = { ...assistantMsg, content: '', swipes: [''], metadata: {
+      model: 'Qwen_3.8_27B_Uncensored', reasoning: '思考', finishReason: 'length', status: 'completed',
+    } };
+    await dom.render(<MessageBubble chat={{ ...baseChat, messages: [message] }} message={message}
+      latestAssistant onConfirm={() => {}} remove={async () => {}} />);
+    expect(document.body.textContent).toContain('输出额度已耗在思考上');
+    expect(document.body.textContent).toContain('提高预设最大输出 Token');
+  });
+
   test('MessageBubble quick rewrite triggers natural anti-slop regeneration', async () => {
     const generate = vi.fn();
     useChat.setState({ generate });

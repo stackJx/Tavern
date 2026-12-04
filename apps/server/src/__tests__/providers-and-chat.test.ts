@@ -291,8 +291,13 @@ describe('Provider and chat APIs', () => {
     expect(provider).not.toHaveProperty('api_key');
     expect(JSON.stringify(provider)).not.toContain('header-secret');
     const url = '/providers/' + provider.id;
+    expect(provider).toMatchObject({ qwen_thinking_mode: 'auto', qwen_thinking_transport: 'chat_template' });
+    const thinking = await request(url, 'PATCH', { qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' });
+    expect(await thinking.json()).toMatchObject({ qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native', has_api_key: true });
+    expect((await request(url, 'PATCH', { qwen_thinking_mode: 'invalid-value' })).status).toBe(400);
+    expect((await request(url, 'PATCH', { qwen_thinking_transport: 'invalid-value' })).status).toBe(400);
     const patched = await request(url, 'PATCH', { name: 'Renamed', api_key: '' });
-    expect(await patched.json()).toMatchObject({ name: 'Renamed', api_key_masked: 'sk-***1234' });
+    expect(await patched.json()).toMatchObject({ name: 'Renamed', api_key_masked: 'sk-***1234', qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' });
     upstream = async (input, init) => {
       expect(String(input)).toBe('http://localhost:11434/v1/models');
       const headers = new Headers(init?.headers);

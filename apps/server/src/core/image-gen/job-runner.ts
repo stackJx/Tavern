@@ -95,11 +95,13 @@ export function createImageJobRunner({
       }
       case 'creator_art': {
         const { session_id: id, args } = input;
+        creator.get(id);
+        creator.idle(id);
         return {
           target_id: id,
           target_label: creator.get(id).title,
           dedupe_key: 'creator:' + id,
-          execute: (signal, rendering) => creator.generate(id, args, signal, rendering),
+          execute: (signal, rendering) => creator.generate(id, args, signal, rendering, true),
         };
       }
       case 'chat_illustration': {

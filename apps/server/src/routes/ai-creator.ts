@@ -3,6 +3,7 @@ import {
   aiCharacterDraftSchema, aiCreatorCreateSessionSchema, aiCreatorTurnStreamRequestSchema, aiCreatorUpdateSessionSchema,
   characterInputSchema, creatorCharacterDraftSchema, creatorKindSchema, creatorLoreEntrySchema, creatorLorebookDraftSchema,
   idSchema, lorebookInputSchema, loreEntryInputSchema, creatorDraftArtPromptRequestSchema, creatorDraftArtGenerateRequestSchema,
+  creatorJobRequestSchema, creatorJobApplyRequestSchema,
 } from '@tavern/shared';
 import type { AiCreatorSession, AiCreatorSseEvents, Character, CreatorLoreEntry } from '@tavern/shared';
 import { Hono } from 'hono';
@@ -10,7 +11,9 @@ import { streamSSE } from 'hono/streaming';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { coCreate } from '../core/ai-assist/co-creator.js';
+import { createCreatorTimeout, creatorTimeoutDefaults } from '../core/ai-assist/creator-timeout.js';
 import type { ActiveCreatorStreams } from '../core/ai-assist/co-creator.js';
+import type { CreatorJobRunner } from '../core/ai-assist/creator-job-runner.js';
 import { clearDanglingVisualPaths, copyCreatorArtToCharacter, copyCreatorArtToLorebook,
   removeCharacterRelativeAsset, removeCreatorDraftArtFile, removeCreatorDraftDir, removeLorebookArtFiles, saveCreatorDraftArt,
 } from '../core/image-gen/art-files.js';
@@ -55,8 +58,10 @@ function draftFor(session: AiCreatorSession, input: unknown) {
 export function createCreatorArtService(repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
   const { aiCreator } = repos;
   const get = (id: string) => requireFound(aiCreator.get(id), 'Creator session');
-  const idle = (id: string) => {
-    if (active.has(id)) throw new ApiError(409, 'CREATOR_STREAM_ACTIVE', 'Wait for the current creator turn to finish');
+  const idle = (id: string, ownImageJob = false) => {
+    if (active.has(id) || (!ownImageJob && repos.imageJobs.findActiveByDedupeKey('creator:' + id))) {
+      throw new ApiError(409, 'CREATOR_STREAM_ACTIVE', 'Wait for the current creator turn to finish');
+    }
   };
   function describe(session: AiCreatorSession, options: ArtPromptOptions, signal: AbortSignal) {
     const context = { repos, adapters, signal };
@@ -65,9 +70,9 @@ export function createCreatorArtService(repos: Repositories, adapters: ReturnTyp
       : buildWorldArtPrompt(context, { name: session.title, description: '', entries: session.current_draft.entries }, { ...options, target: 'cover' });
   }
 
-  async function generate(id: string, input: ReturnType<typeof creatorDraftArtGenerateRequestSchema.parse>, request: AbortSignal, rendering?: () => void) {
+  async function generate(id: string, input: ReturnType<typeof creatorDraftArtGenerateRequestSchema.parse>, request: AbortSignal, rendering?: () => void, ownImageJob = false) {
     const session = get(id);
-    idle(id);
+    idle(id, ownImageJob);
     const controller = new AbortController();
     active.set(id, controller);
     try {
@@ -90,7 +95,7 @@ export function createCreatorArtService(repos: Repositories, adapters: ReturnTyp
   return { generate, get, idle, describe };
 }
 
-export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService) {
+export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: ReturnType<typeof createAdapters>, active: ActiveCreatorStreams, fetcher: Fetch, assetRoot: string, diagnostics?: DiagnosticsService, jobs?: CreatorJobRunner) {
   const { aiCreator, characters, lorebooks, providers } = repos;
   const { generate, get, idle, describe } = createCreatorArtService(repos, adapters, active, fetcher, assetRoot, diagnostics);
   const recentLore = (id: string | null | undefined, limit: number) => {
@@ -223,7 +228,9 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       const id = c.req.param('id');
       const { current_draft, ...fields } = parse(aiCreatorUpdateSessionSchema, await readJson(c));
       const session = get(id);
-      idle(id);
+      // Job completion uses revision CAS, so manual edits are safe while jobs run.
+      // Legacy SSE/art still rely on exclusive access and retain their old guard.
+      if (!jobs?.hasSession(id)) idle(id);
       if (fields.provider_id) requireFound(providers.get(fields.provider_id), 'Provider');
       return c.json(aiCreator.update(id, {
         ...fields, ...(current_draft !== undefined && { current_draft: draftFor(session, current_draft) }),
@@ -275,6 +282,29 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
       active.get(id)?.abort();
       return c.json({ ok: true });
     })
+    .post('/:id/jobs', async (c) => {
+      const id = c.req.param('id');
+      get(id);
+      const input = parse(creatorJobRequestSchema, await readJson(c));
+      const accepted = jobs!.submit(id, input);
+      c.header('Cache-Control', 'no-store');
+      return c.json(accepted.job, accepted.replay ? 200 : 202);
+    })
+    .get('/:id/jobs/latest', (c) => {
+      c.header('Cache-Control', 'no-store');
+      return c.json(jobs!.latest(c.req.param('id')));
+    })
+    .get('/:id/jobs/:jobId', (c) => {
+      c.header('Cache-Control', 'no-store');
+      return c.json(jobs!.get(c.req.param('id'), c.req.param('jobId')));
+    })
+    .post('/:id/jobs/:jobId/cancel', (c) => c.json(jobs!.cancel(c.req.param('id'), c.req.param('jobId'))))
+    .post('/:id/jobs/:jobId/apply', async (c) => {
+      const id = c.req.param('id');
+      get(id);
+      const { expected_revision } = parse(creatorJobApplyRequestSchema, await readJson(c));
+      return c.json(jobs!.apply(id, c.req.param('jobId'), expected_revision));
+    })
     .post('/:id/turn/stream', async (c) => {
       const id = c.req.param('id');
       const { content, current_draft, ...fields } = parse(aiCreatorTurnStreamRequestSchema, await readJson(c));
@@ -304,9 +334,15 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         request.addEventListener('abort', disconnect, { once: true });
         stream.onAbort(() => controller.abort());
         if (request.aborted) disconnect();
-        const deadline = AbortSignal.timeout(120_000);
+        const deadline = createCreatorTimeout(controller.signal);
+        let partialDiscussion = '';
+        let historySaved = false;
+        let generationFinished = false;
         const stopHeartbeat = startSseHeartbeat(() => stream.write(': keepalive\n\n'), controller.signal);
         const emit = async <K extends keyof AiCreatorSseEvents>(event: K, data: AiCreatorSseEvents[K]) => {
+          // Ignore late adapter output after a timeout/race or completed response.
+          if (generationFinished || (deadline.signal.aborted && !controller.signal.aborted && event !== 'error')) return;
+          if (event === 'delta') partialDiscussion += (data as AiCreatorSseEvents['delta']).text;
           if ((event === 'delta' || event === 'reasoning') && ttfbMs === null) {
             ttfbMs = Math.round(performance.now() - streamStarted);
           }
@@ -314,11 +350,11 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
         };
         try {
           await emit('start', { userTurnId, assistantTurnId });
-          const generationSignal = AbortSignal.any([controller.signal, deadline]);
-          const result = await coCreate({
+          const generationSignal = deadline.signal;
+          const result = await deadline.wait(coCreate({
             adapter: adapters[provider.type], provider, model, session, history, input: content, controller,
-            signal: generationSignal, emit,
-          });
+            signal: generationSignal, emit, onProgress: deadline.progress,
+          }));
           // A best-effort repair may return a warning after swallowing its deadline error.
           // User cancellation can save partial prose, but an expired deadline must not apply a patch.
           if (!controller.signal.aborted) generationSignal.throwIfAborted();
@@ -329,14 +365,36 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
             id: assistantTurnId, content: result.content, changed_fields: merged.changedFields,
             draft_snapshot: controller.signal.aborted || result.warning ? null : merged.draft,
           }, merged.draft)!;
+          historySaved = true;
           if (result.patch || result.warning) await emit('draft', { ...merged, warning: result.warning });
           await emit('done', saved);
         } catch (error) {
+          // A noncooperative cancelled adapter is detached after the short flush
+          // grace. Retain only already-filtered discussion, exactly once.
+          if (controller.signal.aborted && !historySaved) {
+            const saved = aiCreator.append(id, { id: userTurnId, content }, {
+              id: assistantTurnId, content: partialDiscussion, changed_fields: [], draft_snapshot: null,
+            }, session.current_draft)!;
+            historySaved = true;
+            // Explicit Stop still has a live response: finish with the same
+            // terminal shape as cooperative cancel, not STREAM_INTERRUPTED.
+            if (!stream.aborted) await emit('done', saved);
+          }
           if (!controller.signal.aborted) {
             streamOk = false;
-            const timedOut = deadline.aborted;
+            const timedOut = deadline.kind !== undefined;
             streamErrorCode = timedOut ? 'AI_ASSIST_TIMEOUT' : 'AI_ASSIST_UPSTREAM';
-            const message = timedOut ? '生成超过 120 秒，已停止本轮任务；请稍后重试或分步修改草案' : 'Draft generation failed with the selected provider';
+            const message = timedOut
+              ? (deadline.kind === 'total' ? '本轮生成达到 600 秒总时限' : deadline.kind === 'initial' ? '等待模型首个有效输出超过 120 秒' : '模型连续 120 秒没有新输出')
+                + '，已停止任务；已输出的讨论保留在历史中，草案未修改'
+              : 'Draft generation failed with the selected provider';
+            // Persist only filtered natural discussion already streamed to the client.
+            // No structured block, reasoning, patch, or revert snapshot is committed.
+            if (timedOut && !historySaved && partialDiscussion.trim()) {
+              aiCreator.append(id, { id: userTurnId, content }, {
+                id: assistantTurnId, content: partialDiscussion, changed_fields: [], draft_snapshot: null,
+              }, session.current_draft);
+            }
             diagnostics?.recordEvent({
               level: 'error',
               source: 'server_sse',
@@ -348,11 +406,14 @@ export function aiCreatorRoutes(db: Database, repos: Repositories, adapters: Ret
               method: c.req.method,
               status_code: timedOut ? 504 : 502,
               duration_ms: Math.round(performance.now() - streamStarted),
-              context: { kind: session.kind, provider_type: provider.type, model },
+              context: { kind: session.kind, provider_type: provider.type, model,
+                ...(timedOut && { timeout_kind: deadline.kind, ...creatorTimeoutDefaults, partial_history_saved: Boolean(partialDiscussion.trim()) }) },
             });
             await emit('error', { code: streamErrorCode, message });
           }
         } finally {
+          generationFinished = true;
+          deadline.dispose();
           stopHeartbeat();
           request.removeEventListener('abort', disconnect);
           active.delete(id);

@@ -42,7 +42,7 @@ function stopServer() {
 process.once('SIGINT', stopServer);
 process.once('SIGTERM', stopServer);
 
-process.on('uncaughtException', (error) => {
+process.on('uncaughtException', async (error) => {
   app.diagnostics.recordEvent({
     level: 'fatal',
     source: 'server_process',
@@ -52,7 +52,7 @@ process.on('uncaughtException', (error) => {
   });
   if (shuttingDown) return;
   shuttingDown = true;
-  try { app.closeDatabase(); } catch { /* ignore shutdown cleanup failure */ }
+  try { await app.closeDatabase(); } catch { /* ignore shutdown cleanup failure */ }
   try { server.close(); } catch { /* ignore shutdown cleanup failure */ }
   process.exit(1);
 });

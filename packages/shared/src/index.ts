@@ -16,6 +16,7 @@ export * from './utils/regex-runner.js';
 export * from './utils/state-values.js';
 export * from './schemas/tts.js';
 export * from './schemas/ai-assist.js';
+export * from './schemas/creator-job.js';
 export * from './utils/speech-text.js';
 export * from './schemas/vault.js';
 export * from './schemas/illustration.js';

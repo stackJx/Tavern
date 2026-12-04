@@ -96,7 +96,7 @@ describe('P-1 migration v12 and backup verification', () => {
     const db = openDatabase();
     try {
       migrate(db);
-      expect(schemaVersion).toBe(13);
+      expect(schemaVersion).toBe(15);
       const repos = createRepositories(db);
       const character = repos.characters.insert(characterInputSchema.parse({ name: 'Guide' }));
       const chat = repos.chats.insert(chatInputSchema.parse({ title: 'v11 chat', character_id: character.id }));

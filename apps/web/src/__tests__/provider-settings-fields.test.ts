@@ -43,6 +43,18 @@ test('invalid API key errors never echo submitted values', () => {
   }
 });
 
+test('thinking settings round-trip without adding omitted defaults or leaking invalid values', () => {
+  const fields = providerSaveFields({ ...draft, qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' }, undefined);
+  expect(fields).toMatchObject({ qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' });
+  expect(providerSaveFields(draft, undefined)).not.toHaveProperty('qwen_thinking_mode');
+  expect(providerDiscoveryFields(fields, undefined, undefined)).not.toHaveProperty('qwen_thinking_mode');
+  for (const field of ['qwen_thinking_mode', 'qwen_thinking_transport']) {
+    expect(() => providerSaveFields({ ...draft, [field]: 'private-invalid-value' }, undefined)).toThrow('请检查Qwen3 思考');
+    try { providerSaveFields({ ...draft, [field]: 'private-invalid-value' }, undefined); }
+    catch (error) { expect((error as Error).message).not.toContain('private-invalid-value'); }
+  }
+});
+
 test('save validates model metadata and policy locally without echoing values', () => {
   expect(() => providerSaveFields({ ...draft, allowed_models: [''] }, undefined)).toThrow('请检查开放模型列表');
   expect(() => providerSaveFields(draft, undefined, [{ id: '', source: 'api' }])).toThrow('模型列表格式无效');

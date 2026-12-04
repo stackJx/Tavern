@@ -118,6 +118,12 @@ test('Ollama supplements at most nine models with three concurrent same-host cal
   expect(models[1]).toMatchObject({ context_window: 131072, source: 'catalog' });
 });
 
+test.each(['Qwen_3.8_27B_Uncensored', 'vendor/Qwen_3.8_27B_Uncensored', 'Qwen-3.8-27B', 'qwen3.8-27b'])(
+  'recognizes the reasoning capability of serving alias %s without changing its ID', (id) => {
+    expect(catalogModel(id)).toMatchObject({ id, supports_reasoning: true });
+  },
+);
+
 test.each(['gpt-4o', 'gpt-4.1', 'gpt-5', 'o1', 'o3-mini', 'o4-mini', 'claude-3-5-sonnet', 'claude-3-7-sonnet', 'claude-sonnet-4-5',
   'gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-3-pro', 'qwen3-8b', 'GLM-4.5', 'Kimi-K2', 'meta-llama/Llama-3.1-8B', 'deepseek-ai/DeepSeek-V3'])(
   'has catalog limits and capabilities for %s', (id) => {

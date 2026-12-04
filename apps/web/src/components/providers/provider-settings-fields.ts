@@ -5,6 +5,7 @@ import type { DiscoveryFields, ProviderFields } from '../../api/providers';
 const labels: Record<string, string> = {
   name: '名称', type: '协议类型', base_url: 'Base URL（仅支持 HTTP/HTTPS，不能含认证信息、查询参数或片段）',
   api_key: 'API Key（仅支持无空格的可打印 ASCII 字符）', extra_headers: '额外请求头（必须是合法请求头名称到 ASCII 字符串的 JSON 字典）',
+  qwen_thinking_mode: 'Qwen3 思考模式', qwen_thinking_transport: 'Qwen3 思考参数格式',
   default_model: '默认模型 ID', allowed_models: '开放模型列表', exposed_to_players: '模型开放策略', is_default: '默认接入', provider_id: '接入 ID',
 };
 function invalid(field?: PropertyKey): never {

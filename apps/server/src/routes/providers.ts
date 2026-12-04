@@ -1,4 +1,4 @@
-import { catalogModel, providerDiscoverySchema, providerInputSchema, providerModelInfoSchema } from '@tavern/shared';
+import { catalogModel, enrichModel, providerDiscoverySchema, providerInputSchema, providerModelInfoSchema } from '@tavern/shared';
 import type { Chat, ProviderConfig, ProviderModelInfo, PublicProvider } from '@tavern/shared';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -47,7 +47,7 @@ export function publicProvider(provider: ProviderConfig): PublicProvider {
   });
   return {
     ...details,
-    models_meta: safeModels([...details.models_meta, ...fallback], api_key),
+    models_meta: safeModels([...details.models_meta.map((model) => ({ ...enrichModel(model), source: model.source })), ...fallback], api_key),
     name: redacted(details.name), base_url: redacted(details.base_url),
     default_model: redacted(details.default_model), models_cache: details.models_cache.map(redacted),
     has_api_key: Boolean(api_key), api_key_masked: api_key ? shortened : null,

@@ -22,11 +22,29 @@ afterEach(() => db.close());
 
 test('creates the application tables and the FTS index, sets PRAGMAs and re-applies migration safely', () => {
   migrate(db);
-  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(29);
-  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(13);
+  expect(all(db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'memory_vault_fts_*'")).toHaveLength(30);
+  expect(all(db, 'SELECT * FROM schema_migrations')).toHaveLength(15);
   expect(one(db, 'PRAGMA foreign_keys')?.foreign_keys).toBe(1);
   expect(one(db, 'PRAGMA busy_timeout')?.timeout).toBe(5000);
   expect(one(db, 'SELECT ? AS value', undefined)?.value).toBeNull();
+});
+
+test('v14 upgrades old providers without changing credentials and persists explicit thinking settings', () => {
+  const provider = repos.providers.insert({
+    ...providerInputSchema.parse({ name: 'Old Qwen', type: 'openai_compatible', base_url: 'https://provider.test', api_key: 'keep-secret', extra_headers: { 'X-Secret': 'keep-header' } }),
+    models_cache: ['vendor/Qwen_3.8_27B_Uncensored'], models_meta: [],
+  });
+  db.exec(`ALTER TABLE providers DROP COLUMN qwen_thinking_mode;
+    ALTER TABLE providers DROP COLUMN qwen_thinking_transport;
+    DELETE FROM schema_migrations WHERE version = 14;`);
+  migrate(db);
+  migrate(db);
+  expect(repos.providers.get(provider.id)).toMatchObject({
+    qwen_thinking_mode: 'auto', qwen_thinking_transport: 'chat_template', api_key: 'keep-secret', extra_headers: { 'X-Secret': 'keep-header' },
+    models_cache: provider.models_cache,
+  });
+  repos.providers.update(provider.id, { qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' });
+  expect(createRepositories(db).providers.get(provider.id)).toMatchObject({ qwen_thinking_mode: 'disabled', qwen_thinking_transport: 'native' });
 });
 
 test('seeds a preset, persona, and guide once including after deletion', () => {
@@ -213,7 +231,7 @@ test('cloud bootstrap adopts v7-era data once and keeps credentials outside publ
 test('v9 upgrades a v8 database and stores ordered creator snapshots with a cascading delete', () => {
   seed(db);
   const character = repos.characters.list()[0];
-  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions; ALTER TABLE lorebooks DROP COLUMN cover_path; ALTER TABLE lorebooks DROP COLUMN assets_json; ALTER TABLE lorebook_entries DROP COLUMN image_path; ALTER TABLE chats DROP COLUMN pacing_config_json');
+  db.exec('DROP TABLE ai_creator_turns; DROP TABLE ai_creator_sessions; ALTER TABLE lorebooks DROP COLUMN cover_path; ALTER TABLE lorebooks DROP COLUMN assets_json; ALTER TABLE lorebook_entries DROP COLUMN image_path; ALTER TABLE chats DROP COLUMN pacing_config_json; ALTER TABLE providers DROP COLUMN qwen_thinking_mode; ALTER TABLE providers DROP COLUMN qwen_thinking_transport');
   run(db, 'DELETE FROM schema_migrations WHERE version >= 9');
   migrate(db);
   migrate(db);
