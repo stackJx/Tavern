@@ -1,4 +1,4 @@
-import { characterVoiceConfigSchema, pacingConfigSchema, visualConfigSchema } from '@tavern/shared';
+import { defaultPacingConfig, defaultVisualConfig, defaultVoiceConfig } from '../lib/defaults';
 import type { Character, ChatDetail, PlayerCharacter, PublicProvider } from '@tavern/shared';
 
 // UI defaults for the shared transcript components. The player wire DTO remains
@@ -7,7 +7,7 @@ export function playerCard(card: PlayerCharacter): Character {
   return {
     ...card, description: '', personality: '', scenario: '', mes_example: '', system_prompt: '',
     post_history_instructions: '', embedded_lorebook_id: null, extensions: {}, hide_reasoning_for_players: true,
-    voice_config: { ...characterVoiceConfigSchema.parse({}), enabled: false },
+    voice_config: { ...defaultVoiceConfig(), enabled: false },
     state_config: { mode: 'none', fields: [], update_instruction: '', sandbox_html: '', hide_state_block: true, hud_position: 'top' },
   };
 }
@@ -25,9 +25,9 @@ export function chatDisplay(detail: ChatDetail): ChatDetail {
     ...data, character: playerCard(data.character), provider: data.provider ? playerProvider(data.provider, data.model) : null, preset: null,
     owner_user_id: null, preset_id: null, author_note: '', author_note_depth: 2, author_note_role: 'system', active_lorebook_ids: [],
     state_enabled: false, memory: null,
-    pacing_config: data.pacing_config ?? pacingConfigSchema.parse({}),
+    pacing_config: data.pacing_config ?? defaultPacingConfig(),
     vault_config: { enabled: false, inherit_character_vault: false, max_recall_items: 4, max_recall_tokens: 600, auto_extract_on_compact: false },
-    visual_config: visualConfigSchema.parse({}),
+    visual_config: defaultVisualConfig(),
     memory_config: { enabled: false, mode: 'manual', compact_threshold_ratio: 0.72, min_messages_to_compact: 8,
       keep_recent_messages: 6, skip_compacted_history: true, provider_id: null, model_override: null, max_summary_tokens: 800, custom_prompt: '' },
     ...(data.speakers && { speakers: Object.fromEntries(Object.entries(data.speakers).map(([id, card]) => [id, playerCard(card)])) }),

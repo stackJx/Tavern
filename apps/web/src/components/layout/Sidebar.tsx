@@ -32,7 +32,9 @@ export function Sidebar({ compact, mobile = false, onDelete, onRename, onBatchDe
   onBatchDelete: (ids: string[]) => void;
   batchResetVersion: number;
 }) {
-  const { view, recordId, navigate, toggleCollapse, setNewChat, setLeft, setSystemSettings } = useUI();
+  const view = useUI((state) => state.view);
+  const recordId = useUI((state) => state.recordId);
+  const { navigate, toggleCollapse, setNewChat, setLeft, setSystemSettings } = useUI.getState();
   const player = usePlayer();
   const account = useAccount((state) => state.account);
   const action = useAction();

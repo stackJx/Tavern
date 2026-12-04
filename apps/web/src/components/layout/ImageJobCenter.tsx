@@ -1,15 +1,16 @@
 import type { ImageJob } from '@tavern/shared';
 import { LoaderCircle } from 'lucide-react';
 import { Popover } from 'radix-ui';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { aiCreatorApi } from '../../api/ai-creator';
 import type { AiCreatorSession } from '@tavern/shared';
 import { reportError } from '../../lib/actions';
 import { activeImageJob, useImageJobs } from '../../stores/image-jobs.store';
 import { useUI } from '../../stores/ui.store';
-import ArtGeneratorModal from '../illustrations/ArtGeneratorModal';
 import { useElapsedSeconds } from '../illustrations/use-elapsed-seconds';
 import { Badge, Button } from '../ui';
+
+const ArtGeneratorModal = lazy(() => import('../illustrations/ArtGeneratorModal'));
 
 const types = { character_art: '角色配图', world_art: '世界美术', chat_illustration: '剧情插画', creator_art: '草稿配图' };
 const stages = {
@@ -111,7 +112,9 @@ export function ImageJobCenter() {
         </Popover.Portal>
       </Popover.Root>
       {session && (
-        <ArtGeneratorModal mode="creator" session={session} onGenerated={setSession} close={() => setSession(undefined)} />
+        <Suspense fallback={null}>
+          <ArtGeneratorModal mode="creator" session={session} onGenerated={setSession} close={() => setSession(undefined)} />
+        </Suspense>
       )}
     </>
   );

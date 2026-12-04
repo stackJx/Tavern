@@ -1,7 +1,7 @@
-import { pacingConfigSchema } from '@tavern/shared';
 import type { ChatDetail, DialogueDensity, PacingConfig, PacingMode, ReplyLength } from '@tavern/shared';
 import { useEffect, useState } from 'react';
 import { useAction } from '../../lib/actions';
+import { defaultPacingConfig } from '../../lib/defaults';
 import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
 import { Field } from '../Field';
@@ -27,13 +27,15 @@ const dialogueDensityOptions: readonly { value: DialogueDensity; label: string }
   { value: 'descriptive', label: '画面描写为主' },
 ];
 
+const DEFAULT_PACING = defaultPacingConfig();
+
 /** Reusable controls for chat pacing, reply length, anti-godmodding, trimming, and VN beat paging. */
 export function PacingControls({ chat }: { chat: ChatDetail }) {
   const player = usePlayer();
-  const { patch, generation } = useChat();
+  const generating = useChat((s) => s.generation?.id === chat.id);
   const { run, busy } = useAction();
-  const pacing = chat.pacing_config ?? pacingConfigSchema.parse({});
-  const disabled = busy || generation?.id === chat.id;
+  const pacing = chat.pacing_config ?? DEFAULT_PACING;
+  const disabled = busy || generating;
   const savedCap = pacing.soft_max_tokens === null ? '' : String(pacing.soft_max_tokens);
   const [tokenCap, setTokenCap] = useState(savedCap);
 
@@ -42,7 +44,7 @@ export function PacingControls({ chat }: { chat: ChatDetail }) {
   }, [savedCap, chat.id]);
 
   const save = (fields: Partial<PacingConfig>) =>
-    void run(() => patch(chat.id, { pacing_config: fields }), '节奏与篇幅已保存');
+    void run(() => useChat.getState().patch(chat.id, { pacing_config: fields }), '节奏与篇幅已保存');
 
   const trimmedCap = tokenCap.trim();
   const parsedCap = trimmedCap === '' ? null : Number(trimmedCap);

@@ -1,8 +1,9 @@
-import { imageJobSchema, type CreateImageJobRequest, type ImageJob } from '@tavern/shared';
+import type { CreateImageJobRequest, ImageJob } from '@tavern/shared';
 import { toast } from 'sonner';
 import { create } from 'zustand';
 import { ApiError } from '../api/client';
 import { imageJobsApi } from '../api/image-jobs';
+import { parseImageJob } from '../lib/defaults';
 import { useCatalog } from './catalog.store';
 import { useChat } from './chat.store';
 import { useUI } from './ui.store';
@@ -108,9 +109,9 @@ export const useImageJobs = create<State>((set, get) => {
         ({ job } = await imageJobsApi.create(input));
       } catch (error) {
         if (!(error instanceof ApiError) || error.code !== 'IMAGE_JOB_ACTIVE') throw error;
-        const parsed = imageJobSchema.safeParse((error.details as { job?: unknown })?.job);
-        if (!parsed.success) throw error;
-        job = parsed.data;
+        const parsed = parseImageJob((error.details as { job?: unknown })?.job);
+        if (!parsed) throw error;
+        job = parsed;
       }
       if (current === epoch) {
         revision++;

@@ -32,10 +32,10 @@ export default function StateHudPanel({ chat, defaultOpen = true }: { chat: Chat
   const [showDeltas, setShowDeltas] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const { run, busy } = useAction();
-  const { generation, load, setDraft } = useChat();
+  const generating = useChat((state) => state.generation?.id === chat.id);
   const node = chat.chat_mode === 'group' ? chat.messages.findLast((message) =>
     message.role === 'assistant' && (message.speaker_character_id ?? chat.character_id) === chat.character.id) : chat.messages.at(-1);
-  const disabled = !node || generation?.id === chat.id || busy;
+  const disabled = !node || generating || busy;
   const snapshot = current && [current.message_id, current.swipe_index, current.updated_at].join(':');
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export default function StateHudPanel({ chat, defaultOpen = true }: { chat: Chat
   function draftAction(text: string) {
     if (useChat.getState().generation?.id === chat.id) return;
     const before = useChat.getState().drafts[chat.id];
-    setDraft(chat.id, before?.trim() ? before + '\n' + text : text);
+    useChat.getState().setDraft(chat.id, before?.trim() ? before + '\n' + text : text);
     if (useUI.getState().contextMobile) useUI.getState().setContext(false, false);
   }
 
@@ -85,7 +85,7 @@ export default function StateHudPanel({ chat, defaultOpen = true }: { chat: Chat
         if (!node || disabled || (editing.field.type === 'number' && typeof editing.value !== 'number')) return;
         void run(async () => {
           await chatsApi.setState(chat.id, node.id, node.active_swipe_index, { [editing.field.key]: editing.value });
-          await load(chat.id);
+          await useChat.getState().load(chat.id);
           setEditing(undefined);
         }, '剧情状态已更新');
       }}>
@@ -96,7 +96,7 @@ export default function StateHudPanel({ chat, defaultOpen = true }: { chat: Chat
     </Dialog>
     <ConfirmDialog confirm={confirm ? {
       title: '重置剧情状态？', description: '将当前消息版本的状态恢复为角色默认值。', label: '重置状态',
-      action: async () => { await chatsApi.resetState(chat.id); await load(chat.id); },
+      action: async () => { await chatsApi.resetState(chat.id); await useChat.getState().load(chat.id); },
     } : undefined} onClose={() => setConfirm(false)} />
   </section>;
 }

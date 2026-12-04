@@ -26,7 +26,8 @@ const blank: ProviderFields = { name: '', type: 'openai_compatible', base_url: '
 
 function ProviderForm({ current, template, finish }: { current?: PublicProvider; template?: Template; finish: (id?: string) => void }) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
-  const { refresh, providers } = useCatalog();
+  const providers = useCatalog((s) => s.providers);
+  const refresh = useCatalog.getState().refresh;
   const [draft, setDraft] = useState<ProviderFields>(current ? {
     name: current.name, type: current.type, base_url: current.base_url, default_model: current.default_model, is_default: current.is_default, api_key: '', exposed_to_players: current.exposed_to_players, allowed_models: current.allowed_models,
     qwen_thinking_mode: current.qwen_thinking_mode ?? 'auto', qwen_thinking_transport: current.qwen_thinking_transport ?? 'chat_template',
@@ -141,7 +142,7 @@ function ProviderForm({ current, template, finish }: { current?: PublicProvider;
 }
 
 export default function ProviderSettings({ id }: { id: string }) {
-  const { providers } = useCatalog();
+  const providers = useCatalog((s) => s.providers);
   const navigate = useUI((state) => state.navigate);
   const [template, setTemplate] = useState<Template>();
   const [revision, setRevision] = useState(0);

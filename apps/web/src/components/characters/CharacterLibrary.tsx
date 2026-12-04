@@ -19,7 +19,8 @@ const ArtGeneratorModal = lazy(() => import('../illustrations/ArtGeneratorModal'
 const AiCreatorModal = lazy(() => import('../ai-assist/AiCreatorModal'));
 const versions = { chara_card_v1: 'V1', chara_card_v2: 'V2', chara_card_v3: 'V3', custom: '自建' };
 export default function CharacterLibrary({ id, stage = false }: { id: string; stage?: boolean }) {
-  const { characters, refresh } = useCatalog();
+  const characters = useCatalog((s) => s.characters);
+  const refresh = useCatalog.getState().refresh;
   const navigate = useUI((state) => state.navigate);
   const player = usePlayer();
   const characterTab = useUI(state=>state.characterTab);

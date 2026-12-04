@@ -31,7 +31,7 @@ function ordered(nodes: ChatTreeNode[]) {
 }
 
 export default function BranchTreeDrawer({ chatId, open, close }: { chatId: string; open: boolean; close: () => void }) {
-  const { switchBranch, generation } = useChat();
+  const generating = useChat((state) => state.generation?.id === chatId);
   const [data, setData] = useState<ChatTree>();
   const [failed, setFailed] = useState(false);
   const action = useAction();
@@ -49,8 +49,8 @@ export default function BranchTreeDrawer({ chatId, open, close }: { chatId: stri
       {ordered(data.nodes).map(({ node, depth, fork }) => <Button key={node.id} variant="ghost" className="branch-node"
         style={{ marginInlineStart: Math.min(4, depth) * 8 }}
         aria-current={node.is_on_active_path ? 'true' : undefined}
-        disabled={action.busy || generation?.id === chatId}
-        onClick={() => void action.run(async () => { await switchBranch(chatId, node.id); close(); })}>
+        disabled={action.busy || generating}
+        onClick={() => void action.run(async () => { await useChat.getState().switchBranch(chatId, node.id); close(); })}>
         <span className="branch-node-meta">
           {fork && <GitBranch size={15} aria-hidden="true" />}<Badge>{node.role === 'assistant' ? '角色' : node.role === 'user' ? '你' : '系统'}</Badge>
           {node.swipe_count > 1 && <span className="mono">{node.active_swipe_index + 1}/{node.swipe_count}</span>}

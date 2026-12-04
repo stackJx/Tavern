@@ -13,14 +13,14 @@ import { AmbienceLibrary } from './AmbienceLibrary';
 import { portraitOptions } from './chat-visuals';
 
 export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
-  const { patch, load, generation, previewVisual } = useChat();
+  const generating = useChat((state) => state.generation?.id === chat.id);
   const preview = useChat((state) => state.visualPreviews[chat.id]);
   const [open, setOpen] = useState(false);
   const [assets, setAssets] = useState<Background[]>();
   const visual = { ...chat.visual_config, ...preview };
   const [confirm, setConfirm] = useState<Confirm>();
   const { run, busy } = useAction();
-  const locked = busy || generation?.id === chat.id;
+  const locked = busy || generating;
 
   useEffect(() => {
     if (!open) return;
@@ -29,7 +29,7 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
       .catch((error) => { if (!controller.signal.aborted) reportError(error); });
     return () => controller.abort();
   }, [open]);
-  const update = (fields: Partial<VisualConfig>, debounce = false) => previewVisual(chat.id, fields, debounce);
+  const update = (fields: Partial<VisualConfig>, debounce = false) => useChat.getState().previewVisual(chat.id, fields, debounce);
   const portraits = portraitOptions(chat.character);
   const background = assets?.find(({ path }) => path === visual.background_path);
   const samples = [...(assets?.map(({ name, path }) => ({ label: name, value: path })) ?? []),
@@ -38,7 +38,7 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
     ...portraits.map((item) => ({ label: item.name, value: item.path }))];
   const unique = [...new Map(samples.map((item) => [item.value, item])).values()];
   const save = (fields: Partial<VisualConfig>, notice = '聊天外观已保存') =>
-    run(() => patch(chat.id, { visual_config: fields }), notice);
+    run(() => useChat.getState().patch(chat.id, { visual_config: fields }), notice);
 
   return <>
     <Collapsible label="外观与立绘" icon={<Image size={16} />} open={open} onOpenChange={setOpen}>
@@ -57,7 +57,7 @@ export default function AppearancePanel({ chat }: { chat: ChatDetail }) {
             title: '删除这个背景？', description: '该背景将从素材列表移除。', label: '删除背景', action: async () => {
               await backgroundsApi.remove(background.name);
               setAssets((before) => before?.filter(({ name }) => name !== background.name));
-              if (useChat.getState().id === chat.id) await load(chat.id);
+              if (useChat.getState().id === chat.id) await useChat.getState().load(chat.id);
             },
           })}><Trash2 />删除背景</Button>}
         </div>

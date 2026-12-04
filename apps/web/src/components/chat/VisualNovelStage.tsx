@@ -49,7 +49,8 @@ function speakerName(chat: ChatDetail, message: Message) {
 }
 
 export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
-  const { generation, generate, swipe, patch } = useChat();
+  const generation = useChat((state) => state.generation?.id === chat.id ? state.generation : undefined);
+  const hasGeneration = useChat((state) => Boolean(state.generation));
   const { busy, run } = useAction();
   const [target, setTarget] = useState('');
   const [records, setRecords] = useState(false);
@@ -87,7 +88,7 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
   const prepared = useMemo(() => displayPath(chat), [chat.messages, chat.character, chat.speakers, chat.chat_mode]);
   const rendered = useRegexDisplay(prepared, chat.regex_scripts, chat.chat_mode === 'group' ? chat.character.id : undefined);
   const display = (message: Message, position: number) => rendered?.get(message.id) ?? prepared[position]?.content ?? message.content;
-  const acting = generation?.id === chat.id;
+  const acting = Boolean(generation);
   const streaming = acting && generation?.assistantId === current?.id;
   const rawDisplay = current ? display(current, index) : '';
   const beats = useMemo(() => splitStoryBeats(rawDisplay), [rawDisplay]);
@@ -208,14 +209,14 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
               onClick={() => select(index + 1)}><ChevronRight /></Button></Tooltip>
           </div>
           {current?.role === 'assistant' && <div className="vn-action-group">
-            <Tooltip label="重生成本轮"><Button variant="ghost" size="icon" aria-label="重生成本轮" disabled={Boolean(generation) || !chat.provider || !chat.model}
-              onClick={() => { setTarget(''); void generate(chat.id, { mode: 'regenerate', targetMessageId: current.id }); }}><RefreshCw /></Button></Tooltip>
+            <Tooltip label="重生成本轮"><Button variant="ghost" size="icon" aria-label="重生成本轮" disabled={hasGeneration || !chat.provider || !chat.model}
+              onClick={() => { setTarget(''); void useChat.getState().generate(chat.id, { mode: 'regenerate', targetMessageId: current.id }); }}><RefreshCw /></Button></Tooltip>
             {swipes > 1 && <>
               <Button size="icon" variant="ghost" aria-label="剧场上一抽卡版本" disabled={acting || busy}
-                onClick={() => void run(() => swipe(chat.id, current.id, (current.active_swipe_index + swipes - 1) % swipes))}><ChevronLeft /></Button>
+                onClick={() => void run(() => useChat.getState().swipe(chat.id, current.id, (current.active_swipe_index + swipes - 1) % swipes))}><ChevronLeft /></Button>
               <span className="mono text-xs">{current.active_swipe_index + 1}/{swipes}</span>
               <Button size="icon" variant="ghost" aria-label="剧场下一抽卡版本" disabled={acting || busy}
-                onClick={() => void run(() => swipe(chat.id, current.id, (current.active_swipe_index + 1) % swipes))}><ChevronRight /></Button>
+                onClick={() => void run(() => useChat.getState().swipe(chat.id, current.id, (current.active_swipe_index + 1) % swipes))}><ChevronRight /></Button>
             </>}
           </div>}
           {current?.role === 'assistant' && <><SpeechButton chat={chat} message={current} />
@@ -224,17 +225,17 @@ export default function VisualNovelStage({ chat }: { chat: ChatDetail }) {
           <Tooltip label="隐藏界面（H）"><Button variant="ghost" size="icon" aria-label="隐藏界面" aria-keyshortcuts="H"
             ref={hideInterface} onClick={() => setGallery(true)}><EyeOff /></Button></Tooltip>
           <Tooltip label="退出剧场"><Button variant="ghost" size="icon" aria-label="退出剧场" disabled={acting || busy}
-            onClick={() => void run(() => patch(chat.id, { visual_config: { vn_mode: false } }))}><Theater /></Button></Tooltip>
+            onClick={() => void run(() => useChat.getState().patch(chat.id, { visual_config: { vn_mode: false } }))}><Theater /></Button></Tooltip>
         </div>
       </div>
     </div>
     <div ref={composer} hidden={gallery}><Composer chat={chat} /></div>
     <Dialog open={records} title="对话记录" onOpenChange={setRecords}>
-      <div className="stack">{messages.map((message, i) => <article className="panel stack" key={message.id}>
+      {records && <div className="stack">{messages.map((message, i) => <article className="panel stack" key={message.id}>
         <Button className="vn-record" onClick={() => { select(i); setRecords(false); }}>
           <strong>{speakerName(chat, message)}</strong><span className="mono">{i + 1}</span></Button>
         {display(message, i) && <Dialogue text={display(message, i)} />}
-      </article>)}</div>
+      </article>)}</div>}
     </Dialog>
   </section>;
 }

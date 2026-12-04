@@ -235,6 +235,39 @@ export const useChat = create<ChatState>((set, get) => ({
     let started = false;
     let assistantId: string | undefined;
     let hint: MemoryHint | undefined;
+    let pendingDelta = '';
+    let pendingReasoning = '';
+    let rafId: number | null = null;
+    let coolingDown = false;
+    const hasRaf = typeof requestAnimationFrame === 'function';
+    const applyBuffered = () => {
+      if (!pendingDelta && !pendingReasoning) return;
+      const delta = pendingDelta;
+      const reasoning = pendingReasoning;
+      pendingDelta = '';
+      pendingReasoning = '';
+      set(({ detail, generation }) => {
+        let next = generation;
+        if (generation && delta) next = generation.phase === 'streaming' ? generation : { ...generation, phase: 'streaming' };
+        else if (generation?.phase === 'preparing' && reasoning) next = { ...generation, phase: 'thinking' };
+        if (!detail || detail.id !== id) return { generation: next };
+        const messages = detail.messages.map((message) => {
+          if (message.id !== assistantId) return message;
+          return {
+            ...message,
+            ...(delta ? { content: message.content + delta } : {}),
+            ...(reasoning ? { metadata: { ...message.metadata, reasoning: String(message.metadata.reasoning ?? '') + reasoning } } : {}),
+          };
+        });
+        return { generation: next, detail: { ...detail, messages } };
+      });
+    };
+    const cancelFlush = () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      rafId = null;
+      coolingDown = false;
+    };
+    const flushNow = () => { cancelFlush(); applyBuffered(); };
     try {
       const savingVisual = visualSaves.get(id)?.inFlight;
       if (savingVisual) {
@@ -242,7 +275,26 @@ export const useChat = create<ChatState>((set, get) => ({
         controller.signal.throwIfAborted();
       }
       await chatsApi.stream(id, input, controller.signal, (frame) => {
-        if (frame.event === 'error') throw new ApiError(frame.data.message, frame.data.code);
+        if (frame.event === 'error') { flushNow(); throw new ApiError(frame.data.message, frame.data.code); }
+        if (frame.event === 'delta' || frame.event === 'reasoning') {
+          if (frame.event === 'delta') pendingDelta += frame.data.text;
+          else pendingReasoning += frame.data.text;
+          const phase = get().generation?.phase;
+          const transition = frame.event === 'reasoning' ? phase === 'preparing' : phase !== 'streaming';
+          if (transition || !coolingDown || !hasRaf) {
+            applyBuffered();
+            if (hasRaf && rafId === null) {
+              coolingDown = true;
+              rafId = requestAnimationFrame(() => {
+                rafId = null;
+                coolingDown = false;
+                applyBuffered();
+              });
+            }
+          }
+          return;
+        }
+        flushNow();
         const first = !started;
         if (frame.event === 'start') {
           started = true;
@@ -253,8 +305,6 @@ export const useChat = create<ChatState>((set, get) => ({
         set(({ detail, generation }) => {
           let next = generation;
           if (frame.event === 'start') next = { id, controller, assistantId, phase: 'preparing' };
-          else if (generation && frame.event === 'delta') next = { ...generation, phase: 'streaming' };
-          else if (generation?.phase === 'preparing' && frame.event === 'reasoning') next = { ...generation, phase: 'thinking' };
           if (!detail || detail.id !== id) return { generation: next };
           let messages = detail.messages;
           if (frame.event === 'start') {
@@ -291,12 +341,6 @@ export const useChat = create<ChatState>((set, get) => ({
           } else if (frame.event === 'done') {
             messages = messages.map((message) => message.id === frame.data.message.id
               ? { ...frame.data.message, branch: message.branch } : message);
-          } else {
-            messages = messages.map((message) => {
-              if (message.id !== assistantId) return message;
-              if (frame.event === 'delta') return { ...message, content: message.content + frame.data.text };
-              return { ...message, metadata: { ...message.metadata, reasoning: String(message.metadata.reasoning ?? '') + frame.data.text } };
-            });
           }
           const memory = detail.memory?.covered_until_message_id && !messages.some(({ id }) => id === detail.memory?.covered_until_message_id)
             ? null : detail.memory;
@@ -311,6 +355,7 @@ export const useChat = create<ChatState>((set, get) => ({
       if (controller.signal.aborted) toast.info('已停止生成');
       else reportError(error);
     } finally {
+      flushNow();
       if (!started && rollbackDraft !== undefined) {
         set(({ detail, drafts }) => ({
           detail: detail?.id === id && detail.messages.some((message) => message.id === optimisticUserId)

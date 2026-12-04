@@ -72,7 +72,8 @@ function SimpleInstructions({ blocks, onChange }: { blocks: PromptBlock[]; onCha
 }
 
 function PresetEditor({ preset, presets, select }: { preset: Preset; presets: Preset[]; select: (id?: string) => void }) {
-  const { providers, refresh } = useCatalog();
+  const providers = useCatalog((s) => s.providers);
+  const refresh = useCatalog.getState().refresh;
   const chat = useChat((state) => state.detail);
   const [draft, setDraft] = useState(() => ({ ...preset, prompt_blocks: preset.prompt_blocks.map(localized) }));
   const [mode, setMode] = useState<'simple' | 'expert'>('simple');
@@ -151,7 +152,8 @@ const templateTags: Record<string, readonly string[]> = {
 };
 
 export default function PresetManager({ id }: { id: string }) {
-  const { presets, refresh } = useCatalog();
+  const presets = useCatalog((s) => s.presets);
+  const refresh = useCatalog.getState().refresh;
   const navigate = useUI((state) => state.navigate);
   const [creating, setCreating] = useState(false);
   const [pickingTemplate, setPickingTemplate] = useState(false);

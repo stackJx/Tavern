@@ -20,13 +20,13 @@ export function RecallMatches({ matches }: { matches: VaultRecall[] }) {
 }
 
 export default function ChatVaultPanel({ chat }: { chat: ChatDetail }) {
-  const { patch, generation } = useChat();
+  const generating = useChat((state) => state.generation?.id === chat.id);
   const { run, busy } = useAction();
   const [text, setText] = useState('');
   const [matches, setMatches] = useState<VaultRecall[]>();
   const config = chat.vault_config;
-  const disabled = busy || generation?.id === chat.id;
-  const save = (fields: Partial<ChatVaultConfig>) => void run(() => patch(chat.id, { vault_config: fields }));
+  const disabled = busy || generating;
+  const save = (fields: Partial<ChatVaultConfig>) => void run(() => useChat.getState().patch(chat.id, { vault_config: fields }));
   return <Collapsible label="长期回忆" icon={<BookMarked size={16} />}>
     <div className="stack vault-settings">
       <Switch label="在对话中召回" checked={config.enabled} disabled={disabled} onChange={(enabled) => save({ enabled })} />

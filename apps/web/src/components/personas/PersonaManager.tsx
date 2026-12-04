@@ -55,7 +55,8 @@ function PersonaEditor({ persona, close }: { persona?: Persona; close: () => voi
 }
 
 export default function PersonaManager({ id }: { id: string }) {
-  const { personas, refresh } = useCatalog();
+  const personas = useCatalog((s) => s.personas);
+  const refresh = useCatalog.getState().refresh;
   const navigate = useUI((state) => state.navigate);
   const [confirm, setConfirm] = useState<Confirm>();
   const action = useAction();

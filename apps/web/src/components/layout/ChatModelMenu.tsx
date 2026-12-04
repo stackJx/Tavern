@@ -13,10 +13,10 @@ export function ChatModelMenu({ chat }: { chat: ChatDetail }) {
   const player = usePlayer();
   const accessible = useCatalog((state) => state.models) ?? [];
   const providers = useCatalog((state) => state.providers) ?? [];
-  const { patch, generation } = useChat();
+  const generating = useChat((state) => state.generation?.id === chat.id);
   const setQuickConnect = useUI((state) => state.setQuickConnect);
   const action = useAction();
-  const unavailable = action.busy || generation?.id === chat.id;
+  const unavailable = action.busy || generating;
   const current = (player ? accessible.find(({ providerId, modelId }) => providerId === chat.provider?.id && modelId === chat.model)?.modelName
     : chat.model) || '选择模型';
 
@@ -31,7 +31,7 @@ export function ChatModelMenu({ chat }: { chat: ChatDetail }) {
         <div className="model-menu-list">
           {player ? accessible.length ? accessible.map((model) => <Radix.Item
             key={model.providerId + ':' + model.modelId} className="ui-menu-item model-menu-item"
-            onSelect={() => void action.run(() => patch(chat.id, { provider_id: model.providerId, model_override: model.modelId }), '已切换模型')}>
+            onSelect={() => void action.run(() => useChat.getState().patch(chat.id, { provider_id: model.providerId, model_override: model.modelId }), '已切换模型')}>
             <span>{model.modelName} <small className="muted">{model.providerLabel}</small></span>
             {model.modelId === chat.model && model.providerId === chat.provider?.id && <Check size={16} className="accent" />}
           </Radix.Item>) : <p className="muted px-2 py-2 text-sm">暂无开放模型</p> : providers.map((provider) => {
@@ -45,7 +45,7 @@ export function ChatModelMenu({ chat }: { chat: ChatDetail }) {
               {models.map((model: ProviderModelInfo) => {
                 const selected = chat.provider?.id === provider.id && chat.model === model.id;
                 return <Radix.Item key={model.id} className="ui-menu-item model-menu-item" aria-label={model.id + (selected ? '，当前模型' : '')}
-                  onSelect={() => void action.run(() => patch(chat.id, { provider_id: provider.id, model_override: model.id }), '已切换模型')}>
+                  onSelect={() => void action.run(() => useChat.getState().patch(chat.id, { provider_id: provider.id, model_override: model.id }), '已切换模型')}>
                   <span>{model.name ?? model.id}</span><ModelBadges model={model} />{selected && <Check size={16} className="accent" />}
                 </Radix.Item>;
               })}

@@ -45,7 +45,8 @@ function CharacterForm({ current, close, initialTab, onSaved }: {
   current?: CharacterDetail; close: () => void; initialTab: 'basic' | 'state' | 'art'; onSaved?: () => void | Promise<void>;
 }) {
   const cloud = useAccount((state) => state.account?.mode === 'cloud');
-  const { lorebooks, refresh } = useCatalog();
+  const lorebooks = useCatalog((s) => s.lorebooks);
+  const refresh = useCatalog.getState().refresh;
   const navigate = useUI((state) => state.navigate);
   const [tab, setTab] = useState<string>(initialTab);
   const [draft, setDraft] = useState(() => editableDraft(current));

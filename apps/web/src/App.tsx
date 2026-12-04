@@ -1,5 +1,6 @@
 import { connectImageJobs } from './stores/image-jobs.store';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { toast, Toaster } from 'sonner';
 import type { Chat } from '@tavern/shared';
 import { ContextDrawer } from './components/layout/ContextDrawer';
@@ -39,21 +40,24 @@ document.documentElement.dataset.theme = initialTheme;
 export function App() {
   const account = useAccount(state=>state.account);
   useEffect(()=>{if(account && account.user?.role !== 'player') return connectImageJobs();},[account?.mode,account?.user?.id,account?.user?.role]);
-  const { view, recordId, theme, collapsed, leftOpen, setLeft, setInspector, systemSettings } = useUI();
+  const { view, recordId, theme, collapsed, leftOpen, inspector, quickConnect, systemSettings } = useUI(useShallow((state) => ({
+    view: state.view, recordId: state.recordId, theme: state.theme, collapsed: state.collapsed, leftOpen: state.leftOpen,
+    inspector: state.inspector, quickConnect: state.quickConnect, systemSettings: state.systemSettings,
+  })));
+  const { setLeft, setInspector } = useUI.getState();
   const player = usePlayer();
-  const inspector = useUI((state) => state.inspector);
-  const quickConnect = useUI((state) => state.quickConnect);
   const cloudAdmin = useAccount((state) => state.account?.user?.role === 'admin');
   const allowed = (view !== 'admin' || cloudAdmin) && (!player || ['chats', 'characters', 'personas'].includes(view));
-  const { load, detail, patch, remove, batchRemove } = useChat();
+  const detail = useChat((state) => state.detail);
+  const { load } = useChat.getState();
   type ChatTarget = Pick<Chat, 'id' | 'title'>;
   const [deleting, setDeleting] = useState<{ ids: string[]; title?: string }>();
   const [batchResetVersion, setBatchResetVersion] = useState(0);
   const [renaming, setRenaming] = useState<ChatTarget>();
   const renameAction = useAction();
-  const requestDelete = (chat: ChatTarget) => setDeleting({ ids: [chat.id], title: chat.title });
-  const requestBatch = (ids: string[]) => setDeleting({ ids });
-  const actions = { onDelete: requestDelete, onRename: setRenaming };
+  const requestDelete = useCallback((chat: ChatTarget) => setDeleting({ ids: [chat.id], title: chat.title }), []);
+  const requestBatch = useCallback((ids: string[]) => setDeleting({ ids }), []);
+  const actions = useMemo(() => ({ onDelete: requestDelete, onRename: setRenaming }), [requestDelete]);
 
   const refresh = useCatalog((state) => state.refresh);
   const recent = useCatalog((state) => state.chats);
@@ -106,7 +110,7 @@ export function App() {
         event.preventDefault();
         if (!renaming.title.trim()) return;
         void renameAction.run(async () => {
-          await patch(renaming.id, { title: renaming.title.trim() });
+          await useChat.getState().patch(renaming.id, { title: renaming.title.trim() });
           setRenaming(undefined);
         }, '会话已重命名');
       }}>
@@ -122,10 +126,10 @@ export function App() {
         : `将永久删除选中的 ${deleting.ids.length} 场会话及其中的消息。`,
       action: async () => {
         if (deleting.title) {
-          await remove(deleting.ids[0]);
+          await useChat.getState().remove(deleting.ids[0]);
           toast.success('会话已删除');
         } else {
-          const result = await batchRemove(deleting.ids);
+          const result = await useChat.getState().batchRemove(deleting.ids);
           setBatchResetVersion((version) => version + 1);
           reportBatchDelete(result);
         }

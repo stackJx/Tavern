@@ -126,7 +126,8 @@ function BookWorkspace({ initial, close }: { initial: LorebookWithEntries; close
 }
 
 export default function LorebookManager({ id }: { id: string }) {
-  const { lorebooks, refresh } = useCatalog();
+  const lorebooks = useCatalog((s) => s.lorebooks);
+  const refresh = useCatalog.getState().refresh;
   const navigate = useUI((state) => state.navigate);
   const [book, setBook] = useState<LorebookWithEntries>();
   const [drawing, setDrawing] = useState<LorebookWithEntries>();

@@ -14,7 +14,6 @@ export function AmbienceLibrary({ chat, locked }: { chat: ChatDetail; locked: bo
   const [open, setOpen] = useState(false);
   const [assets, setAssets] = useState<AmbienceAsset[]>([]);
   const [remove, setRemove] = useState<AmbienceAsset>();
-  const { patch, load } = useChat();
   const { run, busy } = useAction();
   const selected = assets.find(({ path }) => path === chat.visual_config.ambience_path);
   useEffect(() => {
@@ -23,7 +22,7 @@ export function AmbienceLibrary({ chat, locked }: { chat: ChatDetail; locked: bo
     void ambienceApi.list(abort.signal).then(setAssets).catch((error) => { if (!abort.signal.aborted) reportError(error); });
     return () => abort.abort();
   }, [open]);
-  const change = (ambience_path: string | null) => patch(chat.id, { visual_config: { ambience_path } });
+  const change = (ambience_path: string | null) => useChat.getState().patch(chat.id, { visual_config: { ambience_path } });
   return <Collapsible label="氛围音资源" icon={<Headphones size={16} />} open={open} onOpenChange={setOpen}>
     <div className="stack">
       <Field label="氛围音曲目">{(id) => <Select id={id} label="氛围音曲目" value={selected?.path ?? ''}
@@ -43,7 +42,7 @@ export function AmbienceLibrary({ chat, locked }: { chat: ChatDetail; locked: bo
       title: '删除氛围音？', description: remove.label, action: async () => {
         await ambienceApi.remove(remove.name);
         setAssets((current) => current.filter(({ name }) => name !== remove.name));
-        await load(chat.id);
+        await useChat.getState().load(chat.id);
       },
     }} onClose={() => setRemove(undefined)} />
   </Collapsible>;

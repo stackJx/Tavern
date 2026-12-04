@@ -7,6 +7,7 @@ import { chatsApi } from '../../api/chats';
 import { contextLabel } from '../../lib/model-display';
 import { useAction } from '../../lib/actions';
 import { optionsFrom, roleLabels } from '../../lib/options';
+import { useShallow } from 'zustand/react/shallow';
 import { useCatalog } from '../../stores/catalog.store';
 import { usePlayer } from '../../stores/account.store';
 import { useChat } from '../../stores/chat.store';
@@ -23,10 +24,15 @@ const MemoryPanel = lazy(() => import('../chat/MemoryPanel'));
 const CharacterDetailDrawer = lazy(() => import('../characters/CharacterDetailDrawer').then(({ CharacterDetailDrawer }) => ({ default: CharacterDetailDrawer })));
 
 function ContextFields({ chat }: { chat: ChatDetail }) {
-  const { personas = [], providers = [], presets = [], lorebooks = [] } = useCatalog();
-  const { patch, generation, load } = useChat();
+  const personas = useCatalog((state) => state.personas) ?? [];
+  const providers = useCatalog((state) => state.providers) ?? [];
+  const presets = useCatalog((state) => state.presets) ?? [];
+  const lorebooks = useCatalog((state) => state.lorebooks) ?? [];
+  const generating = useChat((state) => state.generation?.id === chat.id);
   const player = usePlayer();
-  const { setInspector, setShortcut, sendShortcut } = useUI();
+  const setInspector = useUI((state) => state.setInspector);
+  const setShortcut = useUI((state) => state.setShortcut);
+  const sendShortcut = useUI((state) => state.sendShortcut);
   const [model, setModel] = useState(chat.model_override ?? '');
   const [note, setNote] = useState(chat.author_note);
   const [depth, setDepth] = useState(chat.author_note_depth);
@@ -36,19 +42,19 @@ function ContextFields({ chat }: { chat: ChatDetail }) {
   const draft = useChat((state) => state.drafts[chat.id] ?? '');
   const action = useAction();
   const stateConfig = chat.character.state_config;
-  const disabled = action.busy || generation?.id === chat.id;
+  const disabled = action.busy || generating;
   useEffect(() => {
     const controller = new AbortController();
-    if (generation?.id === chat.id) return;
+    if (generating) return;
     const timer = setTimeout(() => {
       void chatsApi.preview(chat.id, draft, controller.signal).then(({ stats }) => setBudget(stats)).catch(() => {
         if (!controller.signal.aborted) setBudget(undefined);
       });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [chat.id, chat.updated_at, chat.messages.length, chat.memory?.id, draft, generation]);
+  }, [chat.id, chat.updated_at, chat.messages.length, chat.memory?.id, draft, generating]);
 
-  const save = (fields: Parameters<typeof patch>[1]) => void action.run(() => patch(chat.id, fields), '会话设置已保存');
+  const save = (fields: Parameters<ReturnType<typeof useChat.getState>['patch']>[1]) => void action.run(() => useChat.getState().patch(chat.id, fields), '会话设置已保存');
   const selectedProvider = providers.find((provider) => provider.id === (chat.provider_id ?? chat.provider?.id));
   const contextWindow = budget?.contextWindow ?? chat.preset?.sampler_params.context_window;
   const usage = budget && contextWindow ? Math.min(100, (budget.totalTokens + budget.maxResponseTokens) / contextWindow * 100) : 0;
@@ -105,7 +111,7 @@ function ContextFields({ chat }: { chat: ChatDetail }) {
     </Collapsible>}
     {configureHud && !player && <Suspense fallback={null}>
       <CharacterDetailDrawer key={chat.character.id} id={chat.character.id} initialTab="state"
-        onSaved={() => load(chat.id)} onClose={() => setConfigureHud(false)} />
+        onSaved={() => useChat.getState().load(chat.id)} onClose={() => setConfigureHud(false)} />
     </Suspense>}
     {stateConfig.hud_position === 'drawer' && stateEnabled(stateConfig, chat.state_enabled) &&
       <Suspense fallback={null}><StateHudPanel chat={chat} /></Suspense>}
@@ -130,7 +136,8 @@ function ContextFields({ chat }: { chat: ChatDetail }) {
 }
 
 export function ContextDrawer({ chat, desktop }: { chat: ChatDetail; desktop: boolean }) {
-  const { contextDesktop, contextMobile, setContext, inspector } = useUI();
+  const { contextDesktop, contextMobile, inspector } = useUI(useShallow((state) => ({ contextDesktop: state.contextDesktop, contextMobile: state.contextMobile, inspector: state.inspector })));
+  const setContext = useUI.getState().setContext;
   if (desktop) return contextDesktop ? <aside className="context-pane" aria-label="会话设置">
     <div className="context-head"><h2><Cable size={15} className="inline mr-1 accent" />会话设置</h2>
       <Button size="icon" variant="ghost" aria-label="折叠会话设置" onClick={() => setContext(false, true)}><PanelRightClose /></Button></div>

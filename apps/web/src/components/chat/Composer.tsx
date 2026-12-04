@@ -35,9 +35,11 @@ export function Composer({ chat }: { chat: ChatDetail }) {
 }
 
 function ChatComposer({ chat }: { chat: ChatDetail }) {
-  const { drafts, setDraft, generation, generate, stop, patch } = useChat();
+  const draft = useChat((state) => state.drafts[chat.id] ?? '');
+  const streaming = useChat((state) => state.generation?.id === chat.id);
+  const busyGeneration = useChat((state) => Boolean(state.generation));
   const player = usePlayer();
-  const { sendShortcut } = useUI();
+  const sendShortcut = useUI((state) => state.sendShortcut);
   const pacingAction = useAction();
   const suggestionAction = useAction();
   const polishAction = useAction();
@@ -52,9 +54,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
   const [suggestions, setSuggestions] = useState<string[]>();
   const suggestAbort = useRef<AbortController>(undefined);
   useEffect(() => () => suggestAbort.current?.abort(), []);
-  const draft = drafts[chat.id] ?? '';
-  const streaming = generation?.id === chat.id;
-  const ready = Boolean(chat.model && chat.provider && !generation && !pacingAction.busy);
+  const ready = Boolean(chat.model && chat.provider && !busyGeneration && !pacingAction.busy);
   const canSend = Boolean(draft.trim() && ready);
   const canContinue = Boolean(chat.messages.at(-1)?.role === 'assistant' && ready);
   const isGroup = chat.chat_mode === 'group';
@@ -63,7 +63,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
   const directorId = useId();
   const [caret, setCaret] = useState<number | null>(null);
   const [cursor, setCursor] = useState(0);
-  const mention = isGroup && !generation && caret !== null
+  const mention = isGroup && !busyGeneration && caret !== null
     ? draft.slice(0, caret).match(/(?:^|[^\p{L}\p{N}\p{M}_@])@([^@\n，。！？,;]*)$/u) : null;
   const choices = mention ? (chat.participants ?? []).flatMap(({ muted, character }) =>
     !muted && character && character.name.toLocaleLowerCase().startsWith(mention[1].toLocaleLowerCase()) ? [character] : []) : [];
@@ -72,7 +72,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
     if (!mention || caret === null) return;
     const value = draft.slice(0, caret - mention[1].length) + name + ' ' + draft.slice(caret);
     const index = caret - mention[1].length + name.length + 1;
-    setDraft(chat.id, value);
+    useChat.getState().setDraft(chat.id, value);
     setCaret(null);
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -102,7 +102,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
       try {
         const result = await chatsApi.polishDraft(chat.id, { draft: source, style }, controller.signal);
         if (!result || controller.signal.aborted || useChat.getState().drafts[chat.id] !== draft) return;
-        setDraft(chat.id, result.polished);
+        useChat.getState().setDraft(chat.id, result.polished);
         setAppliedStyle(style);
         focusEnd();
       } catch (error) {
@@ -118,7 +118,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
       setCaret(null);
       suggestAbort.current?.abort();
       resetPolish();
-      void generate(chat.id, { mode: 'send', content: draft, ...(selection && { sceneCue: selection.sceneCue }), ...(selection?.speakerCharacterId && { speakerCharacterId: selection.speakerCharacterId }) });
+      void useChat.getState().generate(chat.id, { mode: 'send', content: draft, ...(selection && { sceneCue: selection.sceneCue }), ...(selection?.speakerCharacterId && { speakerCharacterId: selection.speakerCharacterId }) });
       setArmedCue(undefined);
       setDirectorOpen(false);
       setSuggestions(undefined);
@@ -146,7 +146,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
     const previous = useChat.getState().drafts[chat.id] ?? '';
     const value = previous.trim() ? previous + (/\s$/.test(previous) ? '' : '\n') + text : text;
     setSuggestions(undefined);
-    setDraft(chat.id, value);
+    useChat.getState().setDraft(chat.id, value);
     requestAnimationFrame(() => {
       input.current?.focus();
       input.current?.setSelectionRange(value.length, value.length);
@@ -155,14 +155,14 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
   return <div className="composer-dock">
     <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
       {isGroup && <GroupRosterBar chat={chat} disabled={!ready}
-        speak={(speakerCharacterId) => { setCaret(null); void generate(chat.id, { mode: 'group_next', speakerCharacterId }); }} />}
+        speak={(speakerCharacterId) => { setCaret(null); void useChat.getState().generate(chat.id, { mode: 'group_next', speakerCharacterId }); }} />}
       {directorOpen && <div id={directorId}><SceneDirectorPanel chat={chat} player={player} ready={ready} hasDraft={!!draft.trim()} initial={armedCue}
         onClose={() => setDirectorOpen(false)}
         onAttach={selection => { if (draft.trim()) send(selection); else { setArmedCue(selection); setDirectorOpen(false); } }}
         onDirectRun={({sceneCue, speakerCharacterId}) => {
           if (!ready || useChat.getState().generation) return;
           suggestAbort.current?.abort(); resetPolish(); setSuggestions(undefined); setCaret(null);
-          void generate(chat.id, {mode:'scene_cue', sceneCue, ...(speakerCharacterId && {speakerCharacterId})});
+          void useChat.getState().generate(chat.id, {mode:'scene_cue', sceneCue, ...(speakerCharacterId && {speakerCharacterId})});
           setArmedCue(undefined); setDirectorOpen(false);
         }} /></div>}
       {!directorOpen && armedCue && <div className="composer-cue-banner">
@@ -187,7 +187,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
           {DRAFT_POLISH_STYLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
         <Button size="sm" variant="ghost" disabled={!ready || polishAction.busy} onClick={() => requestPolish(polishStyle)}><RefreshCw />换一版</Button>
-        <Button size="sm" variant="ghost" onClick={() => { setDraft(chat.id, originalDraft); resetPolish(); focusEnd(); }}><RotateCcw />还原原文</Button>
+        <Button size="sm" variant="ghost" onClick={() => { useChat.getState().setDraft(chat.id, originalDraft); resetPolish(); focusEnd(); }}><RotateCcw />还原原文</Button>
         <Button size="icon" variant="ghost" aria-label="关闭润色工具条" onClick={resetPolish}><X /></Button>
       </div>}
       <div className={isGroup ? 'group-input-wrap' : 'contents'}>
@@ -200,7 +200,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
           value={draft} aria-autocomplete={isGroup ? 'list' : undefined} aria-controls={choices.length ? listId : undefined}
           aria-activedescendant={choices.length ? listId + '-' + active : undefined} onChange={(event) => {
             polishAbort.current?.abort();
-            setDraft(chat.id, event.target.value);
+            useChat.getState().setDraft(chat.id, event.target.value);
             if (isGroup) { setCaret(event.target.selectionStart); setCursor(0); }
           }}
           onSelect={isGroup ? (event) => setCaret(event.currentTarget.selectionStart) : undefined}
@@ -212,7 +212,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
             if (pair && start !== end && !event.metaKey && !event.ctrlKey && !event.altKey) {
               event.preventDefault();
               const [open, close] = pair;
-              setDraft(chat.id, value.slice(0, start) + open + value.slice(start, end) + close + value.slice(end));
+              useChat.getState().setDraft(chat.id, value.slice(0, start) + open + value.slice(start, end) + close + value.slice(end));
               setCaret(null);
               requestAnimationFrame(() => input.current?.setSelectionRange(start + open.length, end + open.length, direction));
               return;
@@ -237,7 +237,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
       </div>
       <div className="composer-controls">
         <div className="composer-left">
-          <Button variant="ghost" size="sm" disabled={!canContinue} onClick={() => void generate(chat.id, { mode: 'continue' })}><WandSparkles />续写</Button>
+          <Button variant="ghost" size="sm" disabled={!canContinue} onClick={() => void useChat.getState().generate(chat.id, { mode: 'continue' })}><WandSparkles />续写</Button>
           <Popover.Root>
             <Popover.Trigger asChild><Button variant="ghost" size="sm" disabled={streaming}
               aria-label={`推进节奏与回复篇幅，${pacingLabels[pacing.pacing_mode]} · ${lengthLabels[pacing.reply_length]}`}>
@@ -245,11 +245,11 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
             </Button></Popover.Trigger>
             <Popover.Portal><Popover.Content className="ui-menu composer-pacing" align="start" side="top" sideOffset={6} collisionPadding={12}>
               <ComposerChoices label="推进节奏" options={pacingLabels} value={pacing.pacing_mode} disabled={streaming || pacingAction.busy}
-                change={(pacing_mode) => void pacingAction.run(() => patch(chat.id, { pacing_config: { pacing_mode } }))} />
+                change={(pacing_mode) => void pacingAction.run(() => useChat.getState().patch(chat.id, { pacing_config: { pacing_mode } }))} />
               <ComposerChoices label="回复篇幅" options={lengthLabels} value={pacing.reply_length} disabled={streaming || pacingAction.busy}
-                change={(reply_length) => void pacingAction.run(() => patch(chat.id, { pacing_config: { reply_length } }))} />
+                change={(reply_length) => void pacingAction.run(() => useChat.getState().patch(chat.id, { pacing_config: { reply_length } }))} />
               <ComposerChoices label="对白密度" options={densityLabels} value={pacing.dialogue_density ?? 'balanced'} disabled={streaming || pacingAction.busy}
-                change={(dialogue_density) => void pacingAction.run(() => patch(chat.id, { pacing_config: { dialogue_density } }))} />
+                change={(dialogue_density) => void pacingAction.run(() => useChat.getState().patch(chat.id, { pacing_config: { dialogue_density } }))} />
             </Popover.Content></Popover.Portal>
           </Popover.Root>
           <Button disabled={!ready} variant={directorOpen || armedCue ? 'secondary' : 'ghost'} size="sm" aria-expanded={directorOpen}
@@ -268,7 +268,7 @@ function ChatComposer({ chat }: { chat: ChatDetail }) {
             </span>}
         </div>
         <div className="composer-right">
-          {streaming ? <Button variant="danger" onClick={() => void stop()}><Square />停止生成</Button>
+          {streaming ? <Button variant="danger" onClick={() => void useChat.getState().stop()}><Square />停止生成</Button>
             : <Button variant="primary" type="submit" disabled={!canSend}><Send />发送</Button>}
         </div>
       </div>

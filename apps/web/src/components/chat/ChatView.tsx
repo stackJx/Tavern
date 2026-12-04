@@ -1,5 +1,5 @@
 import { ArrowDown, Cable, Download, Ellipsis, MessageSquare, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { stateEnabled } from '@tavern/shared/state-utils';
 import type { Chat, ChatDetail } from '@tavern/shared';
@@ -28,12 +28,11 @@ type ChatActions = { onRename: ChatAction; onDelete: ChatAction };
 
 function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatActions) {
   const player = usePlayer();
-  const { load, generation, compact, swipe } = useChat();
   const desktop = useMedia('(min-width: 1280px)');
   const showMemory = useUI((state) => state.showMemory);
   const compacting = useChat((state) => state.compacting.has(chat.id));
+  const active = useChat((state) => state.generation?.id === chat.id);
   const setQuickConnect = useUI((state) => state.setQuickConnect);
-  const refresh = useCatalog((state) => state.refresh);
   const [confirm, setConfirm] = useState<Confirm>();
   const [scrolled, setScrolled] = useState(false);
   const feed = useRef<HTMLDivElement>(null);
@@ -44,7 +43,6 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
   const swiping = useRef(false);
   const hudDock = useRef<HTMLDivElement>(null);
   const { run } = useAction();
-  const active = generation?.id === chat.id;
   const config = chat.character.state_config;
   const hud = stateEnabled(config, chat.state_enabled);
   const group = chat.chat_mode === 'group';
@@ -86,12 +84,18 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
       event.preventDefault();
       const offset = event.key === 'ArrowLeft' ? -1 : 1;
       swiping.current = true;
-      void swipe(chat.id, id, (active_swipe_index + offset + swipes.length) % swipes.length)
+      void useChat.getState().swipe(chat.id, id, (active_swipe_index + offset + swipes.length) % swipes.length)
         .catch(reportError).finally(() => { swiping.current = false; });
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chat.id, latestAssistant, swipe]);
+  }, [chat.id, latestAssistant]);
+  const removeMessage = useCallback(async (messageId: string) => {
+    await chatsApi.removeMessage(chat.id, messageId);
+    await useChat.getState().load(chat.id);
+    await useCatalog.getState().refresh('chats');
+    toast.success('已删除这段剧情');
+  }, [chat.id]);
   return <div className={'chat-workspace' + (background ? ' has-chat-background' : '') + (side ? ' has-side-portrait' : '')}>
     {background && <div className="chat-visual-background" aria-hidden="true" style={{
       '--chat-image': `url(${JSON.stringify(background)})`, '--chat-blur': chat.visual_config.background_blur + 'px',
@@ -135,12 +139,8 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
         </div>}
         {chat.messages.length ? <div className="message-list">{chat.messages.map((message, index) => <Fragment key={message.id}>
           <MessageBubble chat={chat} message={message} latestAssistant={latestAssistant?.id === message.id}
-            displayContent={rendered?.get(message.id) ?? displayMessages[index].content} onConfirm={setConfirm} remove={async () => {
-            await chatsApi.removeMessage(chat.id, message.id);
-            await load(chat.id);
-            await refresh('chats');
-            toast.success('已删除这段剧情');
-          }} />
+            displayContent={rendered?.get(message.id) ?? displayMessages[index].content} onConfirm={setConfirm} remove={removeMessage}
+            isLatest={index === chat.messages.length - 1} isOnlyMessage={chat.messages.length === 1} />
           {chat.memory?.covered_until_message_id === message.id && chat.memory.summary.trim() && chat.memory_config.skip_compacted_history && <div className="memory-divider">
             <Button variant="ghost" size="sm" className="memory-divider-link" onClick={() => showMemory(desktop)}>
               <Sparkles /><span>以上 {chat.memory.covered_message_count} 条对话已压缩为剧情记忆
@@ -148,7 +148,7 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
                   ? (chat.memory.saved_tokens / 1000).toFixed(1) + 'K' : chat.memory.saved_tokens} tok）</span> · 查看</span>
             </Button>
             {chat.memory.is_stale && <Button variant="ghost" size="sm" disabled={compacting} className="memory-rebuild"
-              onClick={() => { showMemory(desktop); void run(() => compact(chat.id, { force: true, fromScratch: true }), '剧情记忆已重压'); }}>
+              onClick={() => { showMemory(desktop); void run(() => useChat.getState().compact(chat.id, { force: true, fromScratch: true }), '剧情记忆已重压'); }}>
               较早对话已改 · 重压
             </Button>}
           </div>}
@@ -162,9 +162,11 @@ function Transcript({ chat, onDelete, onRename }: { chat: ChatDetail } & ChatAct
 }
 
 export function ChatView({ id, ...actions }: { id: string } & ChatActions) {
-  const { detail, loading } = useChat();
+  const detail = useChat((state) => state.detail);
+  const loading = useChat((state) => state.loading);
   const preview = useChat((state) => state.visualPreviews[id]);
-  const { setNewChat, navigate } = useUI();
+  const setNewChat = useUI((state) => state.setNewChat);
+  const navigate = useUI((state) => state.navigate);
   const chats = useCatalog((state) => state.chats);
   if (id && loading) return <div className="reading-column w-full"><Skeleton lines={6} /></div>;
   if (!id || detail?.id !== id) return <div className="chat-welcome">

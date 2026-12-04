@@ -19,8 +19,11 @@ function QuickForm({ close }: { close: () => void }) {
   const template = PROVIDER_TEMPLATES.find((item) => item.name === vendor)!;
   const discovery = useDiscovery();
   const action = useAction();
-  const { providers, refresh } = useCatalog();
-  const { id, detail, patch } = useChat();
+  const providers = useCatalog((s) => s.providers);
+  const refresh = useCatalog.getState().refresh;
+  const id = useChat((s) => s.id);
+  const detail = useChat((s) => s.detail);
+  const patch = useChat.getState().patch;
   const local = template.name === 'Ollama';
   const ready = local || Boolean(key.trim());
   const models = discovery.result?.models ?? [];
@@ -65,7 +68,8 @@ function QuickForm({ close }: { close: () => void }) {
 }
 
 export function QuickConnectModal() {
-  const { quickConnect, setQuickConnect } = useUI();
+  const quickConnect = useUI((s) => s.quickConnect);
+  const setQuickConnect = useUI.getState().setQuickConnect;
   return <Dialog open={quickConnect} onOpenChange={setQuickConnect} title="快速接入模型"
     description="选择模型厂商，粘贴密钥，就能挑选可用模型。" className="quick-dialog">
     {quickConnect && <QuickForm close={() => setQuickConnect(false)} />}

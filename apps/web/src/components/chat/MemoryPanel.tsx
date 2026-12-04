@@ -13,7 +13,7 @@ import type { Confirm } from '../ui';
 
 export default function MemoryPanel({ chat }: { chat: ChatDetail }) {
   const providers = useCatalog((state) => state.providers) ?? [];
-  const { patch, compact, syncMemory, generation } = useChat();
+  const isGenerating = useChat((state) => state.generation?.id === chat.id);
   const running = useChat((state) => state.compacting.has(chat.id));
   const memoryFocus = useUI((state) => state.memoryFocus);
   const [open, setOpen] = useState(false);
@@ -29,7 +29,6 @@ export default function MemoryPanel({ chat }: { chat: ChatDetail }) {
   const config = chat.memory_config;
   const working = running || status?.compacting === true;
   const canChange = !working && !action.busy;
-  const isGenerating = generation?.id === chat.id;
   const memory = chat.memory;
   const provider = providers.find(({ id }) => id === (draft.provider_id ?? chat.provider?.id));
   const choices = modelOptions(provider);
@@ -59,7 +58,7 @@ export default function MemoryPanel({ chat }: { chat: ChatDetail }) {
 
   const update = (fields: Partial<MemoryConfig>) => setDraft((config) => ({ ...config, ...fields }));
   function saveConfig(fields: Partial<MemoryConfig>) {
-    void action.run(() => patch(chat.id, { memory_config: fields }), '压缩设置已保存');
+    void action.run(() => useChat.getState().patch(chat.id, { memory_config: fields }), '压缩设置已保存');
   }
 
   const caption = working ? '压缩中…' : memory?.is_stale ? '待重压'
@@ -78,21 +77,21 @@ export default function MemoryPanel({ chat }: { chat: ChatDetail }) {
         <div className="toolbar memory-actions">
           <Button size="sm" disabled={!canChange || summary.trim() === (memory?.summary ?? '')} onClick={() => void action.run(async () => {
             await chatsApi.setMemory(chat.id, summary);
-            await syncMemory(chat.id);
+            await useChat.getState().syncMemory(chat.id);
             setRevision((value) => value + 1);
           }, '记忆已保存')}><Save />保存</Button>
           {working ? <Button size="sm" variant="ghost" loading={stopAction.busy} onClick={() => void stopAction.run(async () => {
             await chatsApi.abortMemory(chat.id);
             setRevision((value) => value + 1);
           })}><Square />停止压缩</Button> : <Button size="sm" variant="secondary" disabled={!canChange} onClick={() => void action.run(async () => {
-            await compact(chat.id, { force: true, fromScratch: memory?.is_stale });
+            await useChat.getState().compact(chat.id, { force: true, fromScratch: memory?.is_stale });
             setRevision((value) => value + 1);
           }, '剧情记忆已更新')}><Sparkles />立即压缩</Button>}
           {memory && <Button size="sm" variant="ghost" disabled={!canChange} onClick={() => setConfirm({
             title: '回退剧情记忆？', description: '删除当前检查点，恢复上一版记忆；没有旧版时恢复原文。', label: '回退',
             action: async () => {
               await chatsApi.rollbackMemory(chat.id);
-              await syncMemory(chat.id);
+              await useChat.getState().syncMemory(chat.id);
               setRevision((value) => value + 1);
             },
           })}><RotateCcw />回退上一版</Button>}
@@ -100,7 +99,7 @@ export default function MemoryPanel({ chat }: { chat: ChatDetail }) {
             title: '清空当前路径的检查点？', description: '当前路径上的记忆版本将被删除，聊天原文会重新参与上下文组装。', label: '清空',
             action: async () => {
               await chatsApi.clearMemory(chat.id);
-              await syncMemory(chat.id);
+              await useChat.getState().syncMemory(chat.id);
               setRevision((value) => value + 1);
             },
           })}><Trash2 />清空</Button>}

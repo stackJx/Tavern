@@ -1,7 +1,8 @@
 import { Copy } from 'lucide-react';
-import { useRef } from 'react';
+import { memo, useRef } from 'react';
 import type { ComponentProps } from 'react';
 import ReactMarkdown from 'react-markdown';
+import type { Components } from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { copyText, useAction } from '../../lib/actions';
@@ -16,15 +17,19 @@ function CodeBlock({ children, ...props }: ComponentProps<'pre'>) {
   </div>;
 }
 
-export default function Markdown({ children }: { children: string }) {
+const remarkPlugins = [remarkGfm];
+const rehypePlugins = [rehypeSanitize];
+const components: Components = {
+  pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
+  table: ({ node: _node, ...props }) => <div className="table-scroll"><table {...props} /></div>,
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  img: ({ node: _node, ...props }) => <img {...props} loading="lazy" referrerPolicy="no-referrer" />,
+};
+
+function Markdown({ children }: { children: string }) {
   return <div className="rp-prose">
-    <ReactMarkdown
-      skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}
-      components={{
-        pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
-        table: ({ node: _node, ...props }) => <div className="table-scroll"><table {...props} /></div>,
-        a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-        img: ({ node: _node, ...props }) => <img {...props} loading="lazy" referrerPolicy="no-referrer" />,
-      }}>{children}</ReactMarkdown>
+    <ReactMarkdown skipHtml remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>{children}</ReactMarkdown>
   </div>;
 }
+
+export default memo(Markdown);
